@@ -1361,6 +1361,7 @@
         <td class="mono muted">${IS_SUPABASE ? "••••••" : escapeHtml(u.password)}</td>
         <td>
           <div class="flex-gap">
+            <button type="button" class="btn btn-secondary btn-sm" data-edit-user="${escapeHtml(u.id)}">Tahrirlash</button>
             <button type="button" class="btn btn-secondary btn-sm" data-change-password="${escapeHtml(u.id)}">Parolni almashtirish</button>
             ${u.id !== admin.id ? `
               <button type="button" class="btn btn-danger btn-sm" data-delete-user="${escapeHtml(u.id)}">O'chirish</button>
@@ -2305,6 +2306,81 @@
   }
 
   function bindAdminUserRowButtons(admin) {
+
+    document.querySelectorAll("[data-edit-user]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = db.users.find((u) => u.id === btn.dataset.editUser);
+        if (!target) return;
+        const isStudent = target.role === "student";
+        openModal(
+          "Foydalanuvchini tahrirlash",
+          `
+            <form id="modal-edit-user-form" class="form-grid">
+              <div class="muted">Rol: <strong>${ROLE_LABELS[target.role]}</strong></div>
+              <div class="field">
+                <label for="edit-user-name">F.I.Sh.</label>
+                <input id="edit-user-name" class="input" type="text" value="${escapeHtml(target.fullName)}" required />
+              </div>
+              <div class="field">
+                <label for="edit-user-login">Login</label>
+                <input id="edit-user-login" class="input" type="text" value="${escapeHtml(target.login)}" required />
+              </div>
+              ${isStudent ? `
+                <div class="field">
+                  <label for="edit-user-group">Guruh</label>
+                  <select id="edit-user-group" class="select">
+                    ${db.groups.map((g) => `<option value="${escapeHtml(g.id)}" ${g.id === target.groupId ? "selected" : ""}>${escapeHtml(g.name)}</option>`).join("")}
+                  </select>
+                </div>
+                <div class="muted" style="font-size:13px;">Boshqa guruhga o'tkazilsa, eski davomat yozuvlari bazada saqlanib qoladi. Talaba yangi guruhdagi darslarini ko'radi.</div>
+              ` : ""}
+              <div class="modal-actions">
+                <button type="button" class="btn btn-secondary" data-modal-cancel>Bekor qilish</button>
+                <button type="submit" class="btn btn-primary">Saqlash</button>
+              </div>
+            </form>
+          `
+        );
+        document.querySelector("[data-modal-cancel]").addEventListener("click", closeModal);
+        document.getElementById("modal-edit-user-form").addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const fullName = document.getElementById("edit-user-name").value.trim();
+          const login = document.getElementById("edit-user-login").value.trim();
+          const groupId = isStudent ? document.getElementById("edit-user-group").value : null;
+
+          if (!fullName || !login) return;
+          if (!/^[A-Za-z0-9._-]{3,40}$/.test(login)) {
+            showToast("Login 3–40 ta lotin harf, raqam, nuqta yoki chiziqchadan iborat bo'lsin (bo'sh joysiz).", "error");
+            return;
+          }
+          if (db.users.some((u) => u.id !== target.id && u.login.toLowerCase() === login.toLowerCase())) {
+            showToast("Bu login band. Boshqa login tanlang.", "error");
+            return;
+          }
+          if (isStudent && !groupId) {
+            showToast("Guruhni tanlang.", "error");
+            return;
+          }
+
+          if (IS_SUPABASE) {
+            closeModal();
+            await runRemoteMutation(
+              "rpc_admin_update_user",
+              { p_user_id: target.id, p_full_name: fullName, p_login: login, p_group_id: groupId },
+              `${fullName} ma'lumotlari yangilandi.`
+            );
+            return;
+          }
+          target.fullName = fullName;
+          target.login = login;
+          if (isStudent) target.groupId = groupId;
+          saveDb(db);
+          closeModal();
+          showToast(`${fullName} ma'lumotlari yangilandi.`);
+          render();
+        });
+      });
+    });
 
     document.querySelectorAll("[data-change-password]").forEach((btn) => {
       btn.addEventListener("click", () => {

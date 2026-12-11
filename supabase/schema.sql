@@ -647,6 +647,56 @@ BEGIN
 END;
 $$;
 
+-- Foydalanuvchini tahrirlash: ism, login va (talaba uchun) guruh. Rol o'zgarmaydi.
+-- Talaba boshqa guruhga o'tkazilganda eski davomat yozuvlari bazada saqlanib qoladi.
+CREATE OR REPLACE FUNCTION public.rpc_admin_update_user(
+  p_token TEXT,
+  p_user_id TEXT,
+  p_full_name TEXT,
+  p_login TEXT,
+  p_group_id TEXT
+)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_caller public.app_users;
+  v_target public.app_users;
+BEGIN
+  v_caller := public._require_role(p_token, 'admin');
+
+  SELECT * INTO v_target FROM public.app_users WHERE id = p_user_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Foydalanuvchi topilmadi' USING ERRCODE = '22023';
+  END IF;
+
+  IF length(trim(COALESCE(p_full_name, ''))) = 0 THEN
+    RAISE EXCEPTION 'F.I.Sh. kiritilmagan' USING ERRCODE = '22023';
+  END IF;
+  IF trim(COALESCE(p_login, '')) !~ '^[A-Za-z0-9._-]{3,40}$' THEN
+    RAISE EXCEPTION 'Login 3–40 ta lotin harf, raqam, nuqta, chiziqchadan iborat bo''lishi kerak' USING ERRCODE = '22023';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM public.app_users
+    WHERE lower(login) = lower(trim(p_login)) AND id <> p_user_id
+  ) THEN
+    RAISE EXCEPTION 'Bu login band. Boshqa login tanlang.' USING ERRCODE = '23505';
+  END IF;
+
+  IF v_target.role = 'student' AND NOT EXISTS (SELECT 1 FROM public.groups WHERE id = p_group_id) THEN
+    RAISE EXCEPTION 'Talaba uchun mavjud guruhni tanlang' USING ERRCODE = '22023';
+  END IF;
+
+  UPDATE public.app_users
+  SET full_name = trim(p_full_name),
+      login = trim(p_login),
+      group_id = CASE WHEN role = 'student' THEN p_group_id ELSE NULL END
+  WHERE id = p_user_id;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION public.rpc_admin_delete_user(
   p_token TEXT,
   p_user_id TEXT
@@ -877,6 +927,7 @@ GRANT EXECUTE ON FUNCTION public.rpc_teacher_set_day_time(TEXT, TEXT, DATE, TEXT
 GRANT EXECUTE ON FUNCTION public.rpc_teacher_save_attendance(TEXT, TEXT, DATE, TEXT, JSONB) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_admin_create_user(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_admin_change_password(TEXT, TEXT, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rpc_admin_update_user(TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_admin_delete_user(TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_admin_create_group(TEXT, TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_admin_delete_group(TEXT, TEXT) TO anon, authenticated;
