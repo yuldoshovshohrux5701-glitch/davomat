@@ -605,6 +605,12 @@
     if (lesson.timeOverrides && lesson.timeOverrides[dateStr]) {
       return { time: lesson.timeOverrides[dateStr], isCustom: true, hasLesson: true };
     }
+    if (lesson.onceDate) {
+      // Bir martalik dars: faqat o'sha sanada
+      return dateStr === lesson.onceDate
+        ? { time: lesson.defaultTime || "09:00", isCustom: false, hasLesson: true }
+        : { time: "", isCustom: false, hasLesson: false };
+    }
     if (hasWeeklySchedule(lesson)) {
       const dow = String(parseISODate(dateStr).getDay());
       const t = lesson.weeklySchedule[dow];
@@ -617,6 +623,9 @@
 
   // Jadvalni qisqa matnga aylantiradi: "Du, Chor, Ju — 14:00 · Sha — 10:00" yoki "Har kuni — 14:00"
   function formatSchedule(lesson) {
+    if (lesson.onceDate) {
+      return `Faqat ${formatUzShortDate(lesson.onceDate)} (${formatUzWeekday(lesson.onceDate)}) — ${lesson.defaultTime || "—"}`;
+    }
     if (!hasWeeklySchedule(lesson)) return `Har kuni — ${lesson.defaultTime || "—"}`;
     const sched = lesson.weeklySchedule;
     const days = WEEK_ORDER.filter((d) => sched[d]);
@@ -636,6 +645,10 @@
 
   // Bugundan boshlab dars bor keyingi kun (14 kun ichida)
   function findNextLessonDay(lesson, fromDateStr, includeFrom) {
+    if (lesson && lesson.onceDate && lesson.onceDate > addDays(fromDateStr, 14)) {
+      // Bir martalik dars 14 kundan keyin bo'lsa ham ko'rsatiladi
+      return { dateStr: lesson.onceDate, time: getEffectiveTime(lesson, lesson.onceDate).time };
+    }
     for (let i = includeFrom ? 0 : 1; i <= 14; i++) {
       const dateStr = addDays(fromDateStr, i);
       const eff = getEffectiveTime(lesson, dateStr);
@@ -648,11 +661,14 @@
   // Tez tanlash tugmalari va "hammasiga bir xil soat" bor. Hodisalar pastda (document darajasida) ulangan.
   function renderScheduleEditor(id, lesson, fallbackTime = "14:00") {
     let sched = {};
-    if (lesson) {
+    const isOnce = Boolean(lesson && lesson.onceDate);
+    if (lesson && !isOnce) {
       if (hasWeeklySchedule(lesson)) sched = lesson.weeklySchedule;
       else WEEK_ORDER.forEach((d) => { sched[d] = lesson.defaultTime || fallbackTime; });
     }
     const firstTime = WEEK_ORDER.map((d) => sched[d]).find(Boolean) || fallbackTime;
+    const onceDate = isOnce ? lesson.onceDate : getTodayISO();
+    const onceTime = isOnce ? (lesson.defaultTime || fallbackTime) : fallbackTime;
     const presets = [
       { label: "Du · Chor · Ju", days: "1,3,5" },
       { label: "Se · Pay · Sha", days: "2,4,6" },
@@ -661,8 +677,28 @@
       { label: "Har kuni", days: "1,2,3,4,5,6,0" }
     ];
     return `
-      <div class="sched-editor" id="${escapeHtml(id)}">
-        <div class="sched-label">Dars kunlari va soati</div>
+      <div class="sched-editor" id="${escapeHtml(id)}" data-mode="${isOnce ? "once" : "weekly"}">
+        <div class="sched-mode" role="tablist">
+          <button type="button" class="sched-mode-btn ${isOnce ? "" : "active"}" data-sched-mode="weekly">🔁 Har hafta</button>
+          <button type="button" class="sched-mode-btn ${isOnce ? "active" : ""}" data-sched-mode="once">📅 Faqat bir kun</button>
+        </div>
+        <div class="sched-once">
+          <label class="sched-once-field">
+            <span>Sana</span>
+            <input class="input sched-once-date" type="date" value="${escapeHtml(onceDate)}" />
+          </label>
+          <label class="sched-once-field">
+            <span>Soat</span>
+            <input class="input sched-once-time" ${TIME24_ATTRS} value="${escapeHtml(onceTime)}" />
+          </label>
+          <div class="sched-once-quick">
+            <button type="button" class="sched-preset" data-sched-once-day="0">Bugun</button>
+            <button type="button" class="sched-preset" data-sched-once-day="1">Ertaga</button>
+          </div>
+          <p class="sched-hint">Dars faqat shu kuni bo'ladi va boshqa haftalarda takrorlanmaydi.</p>
+        </div>
+        <div class="sched-weekly">
+        <div class="sched-label">Dars kunlari va soati (har hafta takrorlanadi)</div>
         <div class="sched-presets">
           ${presets.map((p) => `<button type="button" class="sched-preset" data-sched-preset="${p.days}">${p.label}</button>`).join("")}
           <button type="button" class="sched-preset sched-preset-clear" data-sched-preset="">Tozalash</button>
@@ -685,14 +721,31 @@
           <input class="input sched-all-time" ${TIME24_ATTRS} value="${escapeHtml(firstTime)}" aria-label="Umumiy soat" />
           <button type="button" class="btn btn-secondary btn-sm" data-sched-apply-all>Qo'llash</button>
         </div>
+        </div>
       </div>
     `;
   }
 
-  // Tanlagichdan jadvalni o'qiydi: { schedule } yoki { error }
+  // Tanlagichdan jadvalni o'qiydi: { schedule, onceDate, time } yoki { error }
+  // Haftalik: onceDate = null. Bir martalik: schedule = {}.
   function readScheduleEditor(id) {
     const root = document.getElementById(id);
     if (!root) return { error: "Jadval topilmadi." };
+    if (root.dataset.mode === "once") {
+      const dateInput = root.querySelector(".sched-once-date");
+      const timeInput = root.querySelector(".sched-once-time");
+      const onceDate = dateInput.value;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(onceDate)) {
+        dateInput.focus();
+        return { error: "Dars sanasini tanlang." };
+      }
+      const t = normalizeTime24(timeInput.value);
+      if (!new RegExp(`^${TIME24_PATTERN}$`).test(t)) {
+        timeInput.focus();
+        return { error: "Soatni to'g'ri kiriting (masalan 14:00)." };
+      }
+      return { schedule: {}, onceDate, time: t };
+    }
     const schedule = {};
     let error = null;
     root.querySelectorAll(".sched-day.on").forEach((row) => {
@@ -709,7 +762,12 @@
     });
     if (error) return { error };
     if (!Object.keys(schedule).length) return { error: "Kamida bitta dars kunini tanlang." };
-    return { schedule };
+    return { schedule, onceDate: null, time: firstScheduleTime(schedule) };
+  }
+
+  // readScheduleEditor natijasidan darsning jadval maydonlari (demo rejim uchun)
+  function scheduleFields(r) {
+    return { weeklySchedule: r.schedule, onceDate: r.onceDate || null, defaultTime: r.time };
   }
 
   function setSchedDayState(row, on, fillTime) {
@@ -726,6 +784,18 @@
     const editor = e.target.closest && e.target.closest(".sched-editor");
     if (!editor) return;
     const allTime = () => normalizeTime24(editor.querySelector(".sched-all-time").value) || "14:00";
+
+    const modeBtn = e.target.closest("[data-sched-mode]");
+    if (modeBtn) {
+      editor.dataset.mode = modeBtn.dataset.schedMode;
+      editor.querySelectorAll("[data-sched-mode]").forEach((b) => b.classList.toggle("active", b === modeBtn));
+      return;
+    }
+    const onceDay = e.target.closest("[data-sched-once-day]");
+    if (onceDay) {
+      editor.querySelector(".sched-once-date").value = addDays(getTodayISO(), Number(onceDay.dataset.schedOnceDay));
+      return;
+    }
 
     const toggle = e.target.closest("[data-sched-toggle]");
     if (toggle) {
@@ -2537,20 +2607,19 @@
           showToast("Bunday nomli guruh allaqachon mavjud.", "error");
           return;
         }
-        const { schedule, error } = readScheduleEditor("tcg-sched");
-        if (error) {
-          showToast(error, "error");
+        const sr = readScheduleEditor("tcg-sched");
+        if (sr.error) {
+          showToast(sr.error, "error");
           return;
         }
-        const time = firstScheduleTime(schedule);
         await mutate(
           "rpc_teacher_create_group",
-          { p_name: name, p_description: description, p_subject: subject, p_time: time, p_weekly_schedule: schedule },
+          { p_name: name, p_description: description, p_subject: subject, p_time: sr.time, p_weekly_schedule: sr.schedule, p_once_date: sr.onceDate },
           `"${name}" guruhi ochildi.`,
           () => {
             const gid = uid("grp");
             db.groups.push({ id: gid, name, description });
-            db.lessons.push({ id: uid("les"), subject, groupId: gid, teacherId: teacher.id, defaultTime: time, weeklySchedule: schedule, timeOverrides: {} });
+            db.lessons.push({ id: uid("les"), subject, groupId: gid, teacherId: teacher.id, ...scheduleFields(sr), timeOverrides: {} });
             return null;
           }
         );
@@ -2674,19 +2743,18 @@
         e.preventDefault();
         const lesson = db.lessons.find((l) => l.id === ui.teacherScheduleLessonId);
         if (!lesson) return;
-        const { schedule, error } = readScheduleEditor("teacher-sched-editor");
-        if (error) {
-          showToast(error, "error");
+        const sr = readScheduleEditor("teacher-sched-editor");
+        if (sr.error) {
+          showToast(sr.error, "error");
           return;
         }
-        const preview = formatSchedule({ ...lesson, weeklySchedule: schedule });
+        const preview = formatSchedule(scheduleFields(sr));
         await mutate(
           "rpc_teacher_set_schedule",
-          { p_lesson_id: lesson.id, p_weekly_schedule: schedule },
+          { p_lesson_id: lesson.id, p_weekly_schedule: sr.schedule, p_time: sr.time, p_once_date: sr.onceDate },
           `Jadval saqlandi: ${preview}`,
           () => {
-            lesson.weeklySchedule = schedule;
-            lesson.defaultTime = WEEK_ORDER.map((d) => schedule[d]).find(Boolean) || lesson.defaultTime;
+            Object.assign(lesson, scheduleFields(sr));
             return null;
           }
         );
@@ -3011,23 +3079,22 @@
             const groupId = document.getElementById("attach-group").value;
             const subject = document.getElementById("attach-subject").value.trim();
             if (!groupId || !subject) return;
-            const { schedule, error } = readScheduleEditor("attach-sched");
-            if (error) {
-              showToast(error, "error");
+            const sr = readScheduleEditor("attach-sched");
+            if (sr.error) {
+              showToast(sr.error, "error");
               return;
             }
-            const time = firstScheduleTime(schedule);
-            const msg = `${target.fullName} "${getGroupName(groupId)}" guruhiga biriktirildi: ${formatSchedule({ weeklySchedule: schedule })}`;
+            const msg = `${target.fullName} "${getGroupName(groupId)}" guruhiga biriktirildi: ${formatSchedule(scheduleFields(sr))}`;
             closeModal();
             if (IS_SUPABASE) {
               await runRemoteMutation(
                 "rpc_admin_create_lesson",
-                { p_subject: subject, p_group_id: groupId, p_teacher_id: target.id, p_default_time: time, p_weekly_schedule: schedule },
+                { p_subject: subject, p_group_id: groupId, p_teacher_id: target.id, p_default_time: sr.time, p_weekly_schedule: sr.schedule, p_once_date: sr.onceDate },
                 msg
               );
               return;
             }
-            db.lessons.push({ id: uid("les"), subject, groupId, teacherId: target.id, defaultTime: time, weeklySchedule: schedule, timeOverrides: {} });
+            db.lessons.push({ id: uid("les"), subject, groupId, teacherId: target.id, ...scheduleFields(sr), timeOverrides: {} });
             saveDb(db);
             showToast(msg);
             render();
@@ -3246,12 +3313,11 @@
           showToast("Guruh va ustoz mavjudligini tekshiring.", "error");
           return;
         }
-        const { schedule, error } = readScheduleEditor("new-lesson-sched");
-        if (error) {
-          showToast(error, "error");
+        const sr = readScheduleEditor("new-lesson-sched");
+        if (sr.error) {
+          showToast(sr.error, "error");
           return;
         }
-        const defaultTime = firstScheduleTime(schedule);
         if (IS_SUPABASE) {
           await runRemoteMutation(
             "rpc_admin_create_lesson",
@@ -3259,10 +3325,11 @@
               p_subject: subject,
               p_group_id: groupId,
               p_teacher_id: teacherId,
-              p_default_time: defaultTime,
-              p_weekly_schedule: schedule
+              p_default_time: sr.time,
+              p_weekly_schedule: sr.schedule,
+              p_once_date: sr.onceDate
             },
-            `"${subject}" darsi jadvalga qo'shildi: ${formatSchedule({ weeklySchedule: schedule })}`
+            `"${subject}" darsi jadvalga qo'shildi: ${formatSchedule(scheduleFields(sr))}`
           );
           return;
         }
@@ -3271,8 +3338,7 @@
           subject,
           groupId,
           teacherId,
-          defaultTime,
-          weeklySchedule: schedule,
+          ...scheduleFields(sr),
           timeOverrides: {}
         });
         saveDb(db);
@@ -3299,7 +3365,7 @@
               </div>
               ${renderScheduleEditor("modal-lesson-sched", lesson)}
               <div class="muted" style="font-size:13px; border-top:1px solid var(--border); padding-top:12px;">
-                Faqat bitta kun uchun boshqa soat yoki qo'shimcha dars kerak bo'lsa (ixtiyoriy):
+                Jadvaldan tashqari: bitta kun uchun soatni o'zgartirish yoki qo'shimcha dars (ixtiyoriy):
               </div>
               <div class="field">
                 <label for="modal-lesson-date">Kun</label>
@@ -3322,12 +3388,11 @@
           const nextTeacherId = document.getElementById("modal-lesson-teacher").value;
           const customDate = document.getElementById("modal-lesson-date").value;
           const customTime = normalizeTime24(document.getElementById("modal-lesson-custom-time").value);
-          const { schedule, error } = readScheduleEditor("modal-lesson-sched");
-          if (error) {
-            showToast(error, "error");
+          const sr = readScheduleEditor("modal-lesson-sched");
+          if (sr.error) {
+            showToast(sr.error, "error");
             return;
           }
-          const nextDefaultTime = firstScheduleTime(schedule);
           if (IS_SUPABASE) {
             closeModal();
             await runRemoteMutation(
@@ -3335,18 +3400,18 @@
               {
                 p_lesson_id: lesson.id,
                 p_teacher_id: nextTeacherId,
-                p_default_time: nextDefaultTime,
+                p_default_time: sr.time,
                 p_custom_date: customDate && customTime ? customDate : null,
                 p_custom_time: customDate && customTime ? customTime : null,
-                p_weekly_schedule: schedule
+                p_weekly_schedule: sr.schedule,
+                p_once_date: sr.onceDate
               },
-              `Dars jadvali yangilandi: ${formatSchedule({ weeklySchedule: schedule })}`
+              `Dars jadvali yangilandi: ${formatSchedule(scheduleFields(sr))}`
             );
             return;
           }
           if (nextTeacherId) lesson.teacherId = nextTeacherId;
-          lesson.defaultTime = nextDefaultTime;
-          lesson.weeklySchedule = schedule;
+          Object.assign(lesson, scheduleFields(sr));
           if (customDate && customTime) {
             if (!lesson.timeOverrides) lesson.timeOverrides = {};
             lesson.timeOverrides[customDate] = customTime;

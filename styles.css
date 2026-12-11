@@ -1109,6 +1109,65 @@ body.is-busy::before {
   font-weight: 700;
   font-size: 14px;
 }
+.sched-weekly {
+  display: grid;
+  gap: 12px;
+}
+.sched-editor[data-mode="once"] .sched-weekly,
+.sched-editor[data-mode="weekly"] .sched-once {
+  display: none;
+}
+.sched-mode {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.sched-mode-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 9px 10px;
+  border-radius: 7px;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.sched-mode-btn:hover {
+  color: var(--primary);
+}
+.sched-mode-btn.active {
+  background: var(--primary);
+  color: #fff;
+}
+.sched-once {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 12px;
+  align-items: end;
+}
+.sched-once-field {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.sched-once-quick {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 6px;
+}
+.sched-hint {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
 .sched-presets {
   display: flex;
   flex-wrap: wrap;
