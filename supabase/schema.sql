@@ -52,8 +52,12 @@ CREATE TABLE IF NOT EXISTS public.lessons (
   subject TEXT NOT NULL,
   group_id TEXT NOT NULL REFERENCES public.groups(id) ON DELETE CASCADE,
   teacher_id TEXT NOT NULL REFERENCES public.app_users(id) ON DELETE RESTRICT,
-  default_time TEXT NOT NULL DEFAULT '14:00'
+  default_time TEXT NOT NULL DEFAULT '14:00',
+  weekly_schedule JSONB NOT NULL DEFAULT '{}'::jsonb
 );
+-- Haftalik jadval: {"1":"14:00","3":"14:00","5":"16:00"} — kalit hafta kuni (0 = yakshanba, 1 = dushanba ... 6 = shanba).
+-- Bo'sh {} bo'lsa — dars har kuni default_time da (eski darslar shunday ishlashda davom etadi).
+ALTER TABLE public.lessons ADD COLUMN IF NOT EXISTS weekly_schedule JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 CREATE TABLE IF NOT EXISTS public.lesson_time_overrides (
   lesson_id TEXT NOT NULL REFERENCES public.lessons(id) ON DELETE CASCADE,
@@ -173,6 +177,58 @@ BEGIN
 END;
 $$;
 
+-- Haftalik jadvalni tekshirib, tartibga keltiradi. NULL -> {} (har kuni).
+CREATE OR REPLACE FUNCTION public._validate_schedule(p_schedule JSONB)
+RETURNS JSONB
+LANGUAGE plpgsql
+STABLE
+SET search_path = public
+AS $$
+DECLARE
+  v_result JSONB := '{}'::jsonb;
+  r RECORD;
+BEGIN
+  IF p_schedule IS NULL OR p_schedule = 'null'::jsonb THEN
+    RETURN '{}'::jsonb;
+  END IF;
+  IF jsonb_typeof(p_schedule) <> 'object' THEN
+    RAISE EXCEPTION 'Hafta jadvali noto''g''ri' USING ERRCODE = '22023';
+  END IF;
+  FOR r IN SELECT key, value FROM jsonb_each_text(p_schedule) LOOP
+    IF r.key NOT IN ('0', '1', '2', '3', '4', '5', '6') THEN
+      RAISE EXCEPTION 'Hafta kuni noto''g''ri' USING ERRCODE = '22023';
+    END IF;
+    v_result := v_result || jsonb_build_object(r.key, public._validate_time(r.value));
+  END LOOP;
+  RETURN v_result;
+END;
+$$;
+
+-- Shu sana uchun jadvaldagi soat (alohida kun o'zgartirishlarisiz). Dars yo'q kun bo'lsa NULL.
+CREATE OR REPLACE FUNCTION public._lesson_scheduled_time(p_lesson public.lessons, p_date DATE)
+RETURNS TEXT
+LANGUAGE sql
+STABLE
+SET search_path = public
+AS $$
+  SELECT CASE
+    WHEN p_lesson.weekly_schedule IS NULL OR p_lesson.weekly_schedule = '{}'::jsonb THEN p_lesson.default_time
+    ELSE p_lesson.weekly_schedule ->> extract(dow FROM p_date)::int::text
+  END;
+$$;
+
+-- Jadvaldagi birinchi soat (hafta kunlari bo'yicha) — default_time uchun
+CREATE OR REPLACE FUNCTION public._schedule_first_time(p_schedule JSONB)
+RETURNS TEXT
+LANGUAGE sql
+IMMUTABLE
+SET search_path = public
+AS $$
+  SELECT value FROM jsonb_each_text(COALESCE(p_schedule, '{}'::jsonb))
+  ORDER BY CASE key WHEN '0' THEN 7 ELSE key::int END
+  LIMIT 1;
+$$;
+
 CREATE OR REPLACE FUNCTION public._validate_password(p_password TEXT)
 RETURNS VOID
 LANGUAGE plpgsql
@@ -285,8 +341,9 @@ DROP FUNCTION IF EXISTS public.rpc_admin_delete_user(TEXT, TEXT);
 DROP FUNCTION IF EXISTS public.rpc_admin_create_group(TEXT, TEXT, TEXT);
 DROP FUNCTION IF EXISTS public.rpc_admin_delete_group(TEXT, TEXT);
 DROP FUNCTION IF EXISTS public.rpc_admin_update_threshold(TEXT, INTEGER);
-DROP FUNCTION IF EXISTS public.rpc_admin_create_lesson(TEXT, TEXT, TEXT, TEXT, TEXT);
-DROP FUNCTION IF EXISTS public.rpc_admin_update_lesson(TEXT, TEXT, TEXT, TEXT, DATE, TEXT);
+DROP FUNCTION IF EXISTS public.rpc_admin_create_lesson(TEXT, TEXT, TEXT, TEXT, TEXT); -- eski versiya (haftalik jadvalsiz)
+DROP FUNCTION IF EXISTS public.rpc_admin_update_lesson(TEXT, TEXT, TEXT, TEXT, DATE, TEXT); -- eski versiya
+DROP FUNCTION IF EXISTS public.rpc_teacher_create_group(TEXT, TEXT, TEXT, TEXT, TEXT); -- eski versiya
 DROP FUNCTION IF EXISTS public.rpc_admin_delete_lesson(TEXT, TEXT);
 
 -- 4. Kirish / Chiqish / O'z parolini almashtirish
@@ -417,6 +474,7 @@ BEGIN
       'groupId', l.group_id,
       'teacherId', l.teacher_id,
       'defaultTime', l.default_time,
+      'weeklySchedule', l.weekly_schedule,
       'timeOverrides', COALESCE((
         SELECT jsonb_object_agg(to_char(o.att_date, 'YYYY-MM-DD'), o.lesson_time)
         FROM public.lesson_time_overrides o WHERE o.lesson_id = l.id
@@ -457,6 +515,7 @@ BEGIN
       'groupId', l.group_id,
       'teacherId', l.teacher_id,
       'defaultTime', l.default_time,
+      'weeklySchedule', l.weekly_schedule,
       'timeOverrides', COALESCE((
         SELECT jsonb_object_agg(to_char(o.att_date, 'YYYY-MM-DD'), o.lesson_time)
         FROM public.lesson_time_overrides o WHERE o.lesson_id = l.id
@@ -500,6 +559,7 @@ BEGIN
       'groupId', l.group_id,
       'teacherId', l.teacher_id,
       'defaultTime', l.default_time,
+      'weeklySchedule', l.weekly_schedule,
       'timeOverrides', COALESCE((
         SELECT jsonb_object_agg(to_char(o.att_date, 'YYYY-MM-DD'), o.lesson_time)
         FROM public.lesson_time_overrides o WHERE o.lesson_id = l.id
@@ -631,7 +691,8 @@ BEGIN
 
   v_time := public._validate_time(p_time);
 
-  IF v_time <> v_lesson.default_time THEN
+  -- Jadvaldagi soatdan farq qilsa (yoki shu kun jadvalda dars yo'q bo'lsa) — alohida kun soati sifatida saqlanadi
+  IF v_time IS DISTINCT FROM public._lesson_scheduled_time(v_lesson, p_date) THEN
     INSERT INTO public.lesson_time_overrides (lesson_id, att_date, lesson_time)
     VALUES (p_lesson_id, p_date, v_time)
     ON CONFLICT (lesson_id, att_date) DO UPDATE SET lesson_time = EXCLUDED.lesson_time;
@@ -666,7 +727,8 @@ CREATE OR REPLACE FUNCTION public.rpc_teacher_create_group(
   p_name TEXT,
   p_description TEXT,
   p_subject TEXT,
-  p_time TEXT
+  p_time TEXT,
+  p_weekly_schedule JSONB
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -678,6 +740,7 @@ DECLARE
   v_group_id TEXT;
   v_name TEXT;
   v_time TEXT;
+  v_schedule JSONB;
 BEGIN
   v_caller := public._require_group_manager(p_token);
   v_name := public._check_group_name(p_name, NULL);
@@ -685,14 +748,46 @@ BEGIN
   IF length(trim(COALESCE(p_subject, ''))) = 0 THEN
     RAISE EXCEPTION 'Fan nomi kiritilmagan' USING ERRCODE = '22023';
   END IF;
-  v_time := public._validate_time(COALESCE(NULLIF(trim(p_time), ''), '14:00'));
+  v_schedule := public._validate_schedule(p_weekly_schedule);
+  v_time := public._validate_time(COALESCE(NULLIF(trim(p_time), ''), public._schedule_first_time(v_schedule), '14:00'));
 
   v_group_id := 'grp_' || encode(gen_random_bytes(6), 'hex');
   INSERT INTO public.groups (id, name, description)
   VALUES (v_group_id, v_name, COALESCE(trim(p_description), ''));
 
-  INSERT INTO public.lessons (id, subject, group_id, teacher_id, default_time)
-  VALUES ('les_' || encode(gen_random_bytes(6), 'hex'), trim(p_subject), v_group_id, v_caller.id, v_time);
+  INSERT INTO public.lessons (id, subject, group_id, teacher_id, default_time, weekly_schedule)
+  VALUES ('les_' || encode(gen_random_bytes(6), 'hex'), trim(p_subject), v_group_id, v_caller.id, v_time, v_schedule);
+
+  RETURN public.rpc_get_bootstrap(p_token);
+END;
+$$;
+
+-- Ustoz o'z darsining haftalik jadvalini (kunlar va har kun soati) o'zi belgilaydi
+CREATE OR REPLACE FUNCTION public.rpc_teacher_set_schedule(
+  p_token TEXT,
+  p_lesson_id TEXT,
+  p_weekly_schedule JSONB
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_caller public.app_users;
+  v_schedule JSONB;
+BEGIN
+  v_caller := public._require_role(p_token, 'teacher');
+  v_schedule := public._validate_schedule(p_weekly_schedule);
+
+  UPDATE public.lessons
+  SET weekly_schedule = v_schedule,
+      default_time = COALESCE(public._schedule_first_time(v_schedule), default_time)
+  WHERE id = p_lesson_id AND teacher_id = v_caller.id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Dars topilmadi yoki sizga tegishli emas' USING ERRCODE = '42501';
+  END IF;
 
   RETURN public.rpc_get_bootstrap(p_token);
 END;
@@ -1098,7 +1193,8 @@ CREATE OR REPLACE FUNCTION public.rpc_admin_create_lesson(
   p_subject TEXT,
   p_group_id TEXT,
   p_teacher_id TEXT,
-  p_default_time TEXT
+  p_default_time TEXT,
+  p_weekly_schedule JSONB
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -1108,6 +1204,7 @@ AS $$
 DECLARE
   v_caller public.app_users;
   v_id TEXT;
+  v_schedule JSONB;
 BEGIN
   v_caller := public._require_role(p_token, 'admin');
 
@@ -1121,14 +1218,17 @@ BEGIN
     RAISE EXCEPTION 'Tanlangan foydalanuvchi ustoz emas' USING ERRCODE = '22023';
   END IF;
 
+  v_schedule := public._validate_schedule(p_weekly_schedule);
+
   v_id := 'les_' || encode(gen_random_bytes(6), 'hex');
-  INSERT INTO public.lessons (id, subject, group_id, teacher_id, default_time)
+  INSERT INTO public.lessons (id, subject, group_id, teacher_id, default_time, weekly_schedule)
   VALUES (
     v_id,
     trim(p_subject),
     p_group_id,
     p_teacher_id,
-    public._validate_time(COALESCE(NULLIF(trim(p_default_time), ''), '14:00'))
+    public._validate_time(COALESCE(NULLIF(trim(p_default_time), ''), public._schedule_first_time(v_schedule), '14:00')),
+    v_schedule
   );
   -- Yangilangan ma'lumotlarni darhol qaytarish (sayt qayta so'rov yubormaydi)
   RETURN public.rpc_get_bootstrap(p_token);
@@ -1141,7 +1241,8 @@ CREATE OR REPLACE FUNCTION public.rpc_admin_update_lesson(
   p_teacher_id TEXT,
   p_default_time TEXT,
   p_custom_date DATE,
-  p_custom_time TEXT
+  p_custom_time TEXT,
+  p_weekly_schedule JSONB
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -1153,6 +1254,7 @@ DECLARE
   v_lesson public.lessons;
   v_teacher_id TEXT;
   v_default_time TEXT;
+  v_schedule JSONB;
 BEGIN
   v_caller := public._require_role(p_token, 'admin');
 
@@ -1172,9 +1274,17 @@ BEGIN
     v_default_time := public._validate_time(p_default_time);
   END IF;
 
+  -- NULL — haftalik jadval o'zgarmaydi; {} — har kuni; aks holda tanlangan kunlar
+  v_schedule := CASE WHEN p_weekly_schedule IS NULL THEN v_lesson.weekly_schedule
+                     ELSE public._validate_schedule(p_weekly_schedule) END;
+  IF p_weekly_schedule IS NOT NULL AND v_schedule <> '{}'::jsonb THEN
+    v_default_time := public._schedule_first_time(v_schedule);
+  END IF;
+
   UPDATE public.lessons
   SET teacher_id = v_teacher_id,
-      default_time = v_default_time
+      default_time = v_default_time,
+      weekly_schedule = v_schedule
   WHERE id = p_lesson_id;
 
   IF p_custom_date IS NOT NULL AND p_custom_time IS NOT NULL AND length(trim(p_custom_time)) > 0 THEN
@@ -1217,6 +1327,9 @@ REVOKE EXECUTE ON FUNCTION public._require_group_manager(TEXT) FROM PUBLIC, anon
 REVOKE EXECUTE ON FUNCTION public._teacher_has_group(TEXT, TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public._check_login(TEXT, TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public._check_group_name(TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public._validate_schedule(JSONB) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public._lesson_scheduled_time(public.lessons, DATE) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public._schedule_first_time(JSONB) FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION public.rpc_login(TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_logout(TEXT) TO anon, authenticated;
@@ -1229,7 +1342,8 @@ GRANT EXECUTE ON FUNCTION public.rpc_admin_create_user(TEXT, TEXT, TEXT, TEXT, T
 GRANT EXECUTE ON FUNCTION public.rpc_admin_change_password(TEXT, TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_admin_update_user(TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_admin_update_group(TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.rpc_teacher_create_group(TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rpc_teacher_create_group(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rpc_teacher_set_schedule(TEXT, TEXT, JSONB) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_teacher_update_group(TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_teacher_add_student(TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_teacher_set_student_group(TEXT, TEXT, TEXT) TO anon, authenticated;
@@ -1237,8 +1351,8 @@ GRANT EXECUTE ON FUNCTION public.rpc_admin_delete_user(TEXT, TEXT) TO anon, auth
 GRANT EXECUTE ON FUNCTION public.rpc_admin_create_group(TEXT, TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_admin_delete_group(TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_admin_update_threshold(TEXT, INTEGER) TO anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.rpc_admin_create_lesson(TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.rpc_admin_update_lesson(TEXT, TEXT, TEXT, TEXT, DATE, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rpc_admin_create_lesson(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rpc_admin_update_lesson(TEXT, TEXT, TEXT, TEXT, DATE, TEXT, JSONB) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_admin_delete_lesson(TEXT, TEXT) TO anon, authenticated;
 
 -- 9. Boshlang'ich ma'lumotlar: faqat sozlamalar va bitta admin.

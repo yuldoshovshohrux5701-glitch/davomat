@@ -590,19 +590,168 @@
     return db.lessons.filter((l) => l.groupId === student.groupId);
   }
 
-  function getEffectiveTime(lesson, dateStr) {
-    if (!lesson) return "09:00";
-    if (lesson.timeOverrides && lesson.timeOverrides[dateStr]) {
-      return {
-        time: lesson.timeOverrides[dateStr],
-        isCustom: true
-      };
-    }
-    return {
-      time: lesson.defaultTime || "09:00",
-      isCustom: false
-    };
+  // ==================== HAFTALIK JADVAL ====================
+  // Hafta kunlari tartibi: dushanbadan boshlab (JS: 0 = yakshanba, 1 = dushanba ... 6 = shanba)
+  const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
+  const WEEKDAY_SHORT = { 1: "Du", 2: "Se", 3: "Chor", 4: "Pay", 5: "Ju", 6: "Sha", 0: "Yak" };
+
+  function hasWeeklySchedule(lesson) {
+    return Boolean(lesson && lesson.weeklySchedule && Object.keys(lesson.weeklySchedule).length);
   }
+
+  // Shu sana uchun dars soati. hasLesson: false — bu kuni dars yo'q.
+  function getEffectiveTime(lesson, dateStr) {
+    if (!lesson) return { time: "", isCustom: false, hasLesson: false };
+    if (lesson.timeOverrides && lesson.timeOverrides[dateStr]) {
+      return { time: lesson.timeOverrides[dateStr], isCustom: true, hasLesson: true };
+    }
+    if (hasWeeklySchedule(lesson)) {
+      const dow = String(parseISODate(dateStr).getDay());
+      const t = lesson.weeklySchedule[dow];
+      return t
+        ? { time: t, isCustom: false, hasLesson: true }
+        : { time: "", isCustom: false, hasLesson: false };
+    }
+    return { time: lesson.defaultTime || "09:00", isCustom: false, hasLesson: true };
+  }
+
+  // Jadvalni qisqa matnga aylantiradi: "Du, Chor, Ju — 14:00 · Sha — 10:00" yoki "Har kuni — 14:00"
+  function formatSchedule(lesson) {
+    if (!hasWeeklySchedule(lesson)) return `Har kuni — ${lesson.defaultTime || "—"}`;
+    const sched = lesson.weeklySchedule;
+    const days = WEEK_ORDER.filter((d) => sched[d]);
+    if (days.length === 7 && new Set(days.map((d) => sched[d])).size === 1) return `Har kuni — ${sched[1]}`;
+    const groups = [];
+    days.forEach((d) => {
+      const g = groups.find((x) => x.time === sched[d]);
+      if (g) g.days.push(WEEKDAY_SHORT[d]);
+      else groups.push({ time: sched[d], days: [WEEKDAY_SHORT[d]] });
+    });
+    return groups.map((g) => `${g.days.join(", ")} — ${g.time}`).join(" · ");
+  }
+
+  function firstScheduleTime(schedule) {
+    return WEEK_ORDER.map((d) => schedule && schedule[d]).find(Boolean) || "14:00";
+  }
+
+  // Bugundan boshlab dars bor keyingi kun (14 kun ichida)
+  function findNextLessonDay(lesson, fromDateStr, includeFrom) {
+    for (let i = includeFrom ? 0 : 1; i <= 14; i++) {
+      const dateStr = addDays(fromDateStr, i);
+      const eff = getEffectiveTime(lesson, dateStr);
+      if (eff.hasLesson) return { dateStr, time: eff.time };
+    }
+    return null;
+  }
+
+  // Haftalik jadval tanlagichi: kunlarni bosib tanlaysiz, har kun yonida o'z soati.
+  // Tez tanlash tugmalari va "hammasiga bir xil soat" bor. Hodisalar pastda (document darajasida) ulangan.
+  function renderScheduleEditor(id, lesson, fallbackTime = "14:00") {
+    let sched = {};
+    if (lesson) {
+      if (hasWeeklySchedule(lesson)) sched = lesson.weeklySchedule;
+      else WEEK_ORDER.forEach((d) => { sched[d] = lesson.defaultTime || fallbackTime; });
+    }
+    const firstTime = WEEK_ORDER.map((d) => sched[d]).find(Boolean) || fallbackTime;
+    const presets = [
+      { label: "Du · Chor · Ju", days: "1,3,5" },
+      { label: "Se · Pay · Sha", days: "2,4,6" },
+      { label: "Du – Ju", days: "1,2,3,4,5" },
+      { label: "Du – Sha", days: "1,2,3,4,5,6" },
+      { label: "Har kuni", days: "1,2,3,4,5,6,0" }
+    ];
+    return `
+      <div class="sched-editor" id="${escapeHtml(id)}">
+        <div class="sched-label">Dars kunlari va soati</div>
+        <div class="sched-presets">
+          ${presets.map((p) => `<button type="button" class="sched-preset" data-sched-preset="${p.days}">${p.label}</button>`).join("")}
+          <button type="button" class="sched-preset sched-preset-clear" data-sched-preset="">Tozalash</button>
+        </div>
+        <div class="sched-days">
+          ${WEEK_ORDER.map((d) => {
+            const on = Boolean(sched[d]);
+            return `
+              <div class="sched-day ${on ? "on" : ""}" data-sched-day="${d}">
+                <button type="button" class="sched-day-toggle" data-sched-toggle aria-pressed="${on}">
+                  <span class="sched-check">${on ? "✓" : ""}</span>${UZ_WEEKDAYS[d]}
+                </button>
+                <input class="input sched-time" ${TIME24_ATTRS} value="${escapeHtml(sched[d] || "")}" ${on ? "" : "disabled"} aria-label="${UZ_WEEKDAYS[d]} soati" />
+              </div>
+            `;
+          }).join("")}
+        </div>
+        <div class="sched-all">
+          <span>Tanlangan kunlarning hammasiga:</span>
+          <input class="input sched-all-time" ${TIME24_ATTRS} value="${escapeHtml(firstTime)}" aria-label="Umumiy soat" />
+          <button type="button" class="btn btn-secondary btn-sm" data-sched-apply-all>Qo'llash</button>
+        </div>
+      </div>
+    `;
+  }
+
+  // Tanlagichdan jadvalni o'qiydi: { schedule } yoki { error }
+  function readScheduleEditor(id) {
+    const root = document.getElementById(id);
+    if (!root) return { error: "Jadval topilmadi." };
+    const schedule = {};
+    let error = null;
+    root.querySelectorAll(".sched-day.on").forEach((row) => {
+      if (error) return;
+      const d = row.dataset.schedDay;
+      const input = row.querySelector(".sched-time");
+      const t = normalizeTime24(input.value);
+      if (!new RegExp(`^${TIME24_PATTERN}$`).test(t)) {
+        error = `${UZ_WEEKDAYS[Number(d)]} uchun soatni to'g'ri kiriting (masalan 14:00).`;
+        input.focus();
+        return;
+      }
+      schedule[d] = t;
+    });
+    if (error) return { error };
+    if (!Object.keys(schedule).length) return { error: "Kamida bitta dars kunini tanlang." };
+    return { schedule };
+  }
+
+  function setSchedDayState(row, on, fillTime) {
+    row.classList.toggle("on", on);
+    const btn = row.querySelector("[data-sched-toggle]");
+    btn.setAttribute("aria-pressed", String(on));
+    btn.querySelector(".sched-check").textContent = on ? "✓" : "";
+    const input = row.querySelector(".sched-time");
+    input.disabled = !on;
+    if (on && !input.value) input.value = fillTime;
+  }
+
+  document.addEventListener("click", (e) => {
+    const editor = e.target.closest && e.target.closest(".sched-editor");
+    if (!editor) return;
+    const allTime = () => normalizeTime24(editor.querySelector(".sched-all-time").value) || "14:00";
+
+    const toggle = e.target.closest("[data-sched-toggle]");
+    if (toggle) {
+      const row = toggle.closest(".sched-day");
+      const turningOn = !row.classList.contains("on");
+      setSchedDayState(row, turningOn, allTime());
+      if (turningOn) row.querySelector(".sched-time").select();
+      return;
+    }
+    const preset = e.target.closest("[data-sched-preset]");
+    if (preset) {
+      const days = preset.dataset.schedPreset ? preset.dataset.schedPreset.split(",") : [];
+      editor.querySelectorAll(".sched-day").forEach((row) => {
+        setSchedDayState(row, days.includes(row.dataset.schedDay), allTime());
+      });
+      return;
+    }
+    if (e.target.closest("[data-sched-apply-all]")) {
+      const t = allTime();
+      if (!new RegExp(`^${TIME24_PATTERN}$`).test(t)) {
+        showToast("Soatni to'g'ri kiriting (masalan 14:00).", "error");
+        return;
+      }
+      editor.querySelectorAll(".sched-day.on .sched-time").forEach((input) => { input.value = t; });
+    }
+  });
 
   // Dars boshlangandan keyin shuncha vaqt "Dars boshlandi" deb ko'rsatiladi, keyin ertangi darsga sanaladi
   const LESSON_LIVE_MS = 60 * 60 * 1000;
@@ -615,26 +764,32 @@
     return m === 0 ? `${h} soat` : `${h} soat ${m} daqiqa`;
   }
 
-  // Darsgacha qancha vaqt qolganini hisoblaydi: { text, state: "upcoming" | "live" | "tomorrow" }
+  // Darsgacha qancha vaqt qolganini hisoblaydi: { text, state: "upcoming" | "live" | "later" | "none" }
   function getLessonCountdown(lesson) {
     const now = Date.now();
     const today = getTodayISO();
-    const startOf = (dateStr) => {
-      const time = getEffectiveTime(lesson, dateStr).time;
+    const startMs = (dateStr, time) => {
       const [h, m] = String(time).split(":").map(Number);
       const d = parseISODate(dateStr);
       d.setHours(h || 0, m || 0, 0, 0);
-      return { ms: d.getTime(), time };
+      return d.getTime();
     };
-    const t = startOf(today);
-    if (now < t.ms) {
-      return { text: `Darsgacha ${formatDuration(t.ms - now)} qoldi`, state: "upcoming" };
+    const effToday = getEffectiveTime(lesson, today);
+    if (effToday.hasLesson) {
+      const ms = startMs(today, effToday.time);
+      if (now < ms) return { text: `Darsgacha ${formatDuration(ms - now)} qoldi`, state: "upcoming" };
+      if (now - ms < LESSON_LIVE_MS) return { text: `Dars boshlandi (soat ${effToday.time})`, state: "live" };
     }
-    if (now - t.ms < LESSON_LIVE_MS) {
-      return { text: `Dars boshlandi (soat ${t.time})`, state: "live" };
-    }
-    const tm = startOf(addDays(today, 1));
-    return { text: `Bugungi dars o'tdi. Ertangi darsgacha ${formatDuration(tm.ms - now)} (soat ${tm.time})`, state: "tomorrow" };
+    const next = findNextLessonDay(lesson, today, false);
+    if (!next) return { text: "Yaqin kunlarda dars yo'q", state: "none" };
+    const left = formatDuration(startMs(next.dateStr, next.time) - now);
+    const when = next.dateStr === addDays(today, 1)
+      ? `Ertaga soat ${next.time}`
+      : `${formatUzWeekday(next.dateStr)}, soat ${next.time}`;
+    return {
+      text: `${effToday.hasLesson ? "Bugungi dars o'tdi. " : "Bugun dars yo'q. "}Keyingi dars: ${when} — ${left} qoldi`,
+      state: "later"
+    };
   }
 
   function renderCountdown(lesson) {
@@ -866,30 +1021,56 @@
       `;
     }
 
+    // Faqat bugun dars bor fanlar
     const todayItems = lessons
       .map((l) => ({
         lesson: l,
         ...getEffectiveTime(l, todayStr)
       }))
+      .filter((item) => item.hasLesson)
       .sort((a, b) => a.time.localeCompare(b.time));
 
     const primaryToday = todayItems[0];
 
-    // Upcoming 14 days (starting from tomorrow)
-    const upcomingDays = [];
+    // Bugun dars bo'lmasa — eng yaqin keyingi dars
+    const nextItem = primaryToday ? null : lessons
+      .map((l) => ({ lesson: l, next: findNextLessonDay(l, todayStr, false) }))
+      .filter((x) => x.next)
+      .sort((a, b) => (a.next.dateStr + a.next.time).localeCompare(b.next.dateStr + b.next.time))[0];
+
+    // Keyingi 14 kun (ertadan boshlab), faqat dars bor kunlar
+    const upcomingRows = [];
     for (let i = 1; i <= 14; i++) {
-      upcomingDays.push(addDays(todayStr, i));
+      const dateStr = addDays(todayStr, i);
+      lessons.forEach((l) => {
+        const eff = getEffectiveTime(l, dateStr);
+        if (eff.hasLesson) upcomingRows.push({ dateStr, lesson: l, eff });
+      });
     }
+    upcomingRows.sort((a, b) => (a.dateStr + a.eff.time).localeCompare(b.dateStr + b.eff.time));
 
     return `
       <div class="today-hero">
         <div>
           <span class="today-hero-tag">${escapeHtml(formatUzDate(todayStr))} • ${escapeHtml(formatUzWeekday(todayStr))}</span>
-          <div class="today-hero-time">Bugun, soat ${escapeHtml(primaryToday.time)}</div>
-          <div class="today-hero-sub">
-            ${escapeHtml(primaryToday.lesson.subject)} • Ustoz: ${escapeHtml(getUserName(primaryToday.lesson.teacherId))} • Guruh: ${escapeHtml(getGroupName(student.groupId))}
+          ${primaryToday ? `
+            <div class="today-hero-time">Bugun, soat ${escapeHtml(primaryToday.time)}</div>
+            <div class="today-hero-sub">
+              ${escapeHtml(primaryToday.lesson.subject)} • Ustoz: ${escapeHtml(getUserName(primaryToday.lesson.teacherId))} • Guruh: ${escapeHtml(getGroupName(student.groupId))}
+            </div>
+            ${renderCountdown(primaryToday.lesson)}
+          ` : `
+            <div class="today-hero-time">Bugun dars yo'q</div>
+            <div class="today-hero-sub">
+              ${nextItem
+                ? `Keyingi dars: ${escapeHtml(formatUzWeekday(nextItem.next.dateStr))}, ${escapeHtml(formatUzShortDate(nextItem.next.dateStr))} — soat ${escapeHtml(nextItem.next.time)} • ${escapeHtml(nextItem.lesson.subject)}`
+                : "Yaqin kunlarda dars belgilanmagan"}
+            </div>
+            ${nextItem ? renderCountdown(nextItem.lesson) : ""}
+          `}
+          <div class="today-hero-sub" style="margin-top:10px; opacity:0.9;">
+            ${lessons.map((l) => `<div><strong>${escapeHtml(l.subject)}:</strong> ${escapeHtml(formatSchedule(l))}</div>`).join("")}
           </div>
-          ${renderCountdown(primaryToday.lesson)}
         </div>
         ${todayItems.length > 1 ? `
           <div class="today-lessons-pills">
@@ -907,8 +1088,8 @@
       <div class="card">
         <div class="card-header">
           <div>
-            <div class="card-title">Keyingi kunlar jadvali</div>
-            <div class="card-subtitle">Darslar har kuni o'tiladi. Ustoz soatni o'zgartirgan kunlarda yangi soat ko'rinadi, qolgan kunlarda odatiy soat turadi.</div>
+            <div class="card-title">Keyingi darslar (2 hafta)</div>
+            <div class="card-subtitle">Faqat dars bor kunlar ko'rsatilgan. Ustoz biror kun soatini o'zgartirsa, shu yerda yangi soat ko'rinadi.</div>
           </div>
         </div>
 
@@ -925,26 +1106,23 @@
               </tr>
             </thead>
             <tbody>
-              ${upcomingDays.map((dateStr) => {
-                return lessons.map((l) => {
-                  const eff = getEffectiveTime(l, dateStr);
-                  return `
-                    <tr>
-                      <td><strong>${escapeHtml(formatUzShortDate(dateStr))}</strong></td>
-                      <td>${escapeHtml(formatUzWeekday(dateStr))}</td>
-                      <td>${escapeHtml(l.subject)}</td>
-                      <td>${escapeHtml(getUserName(l.teacherId))}</td>
-                      <td><strong>${escapeHtml(eff.time)}</strong></td>
-                      <td>
-                        ${eff.isCustom
-                          ? `<span class="badge badge-primary">Ustoz o'zgartirgan</span>`
-                          : `<span class="badge badge-neutral">Odatiy soat</span>`
-                        }
-                      </td>
-                    </tr>
-                  `;
-                }).join("");
-              }).join("")}
+              ${upcomingRows.length === 0 ? `
+                <tr><td colspan="6" class="muted">Keyingi 2 haftada dars belgilanmagan.</td></tr>
+              ` : upcomingRows.map(({ dateStr, lesson: l, eff }) => `
+                <tr>
+                  <td><strong>${escapeHtml(formatUzShortDate(dateStr))}</strong></td>
+                  <td>${escapeHtml(formatUzWeekday(dateStr))}</td>
+                  <td>${escapeHtml(l.subject)}</td>
+                  <td>${escapeHtml(getUserName(l.teacherId))}</td>
+                  <td><strong>${escapeHtml(eff.time)}</strong></td>
+                  <td>
+                    ${eff.isCustom
+                      ? `<span class="badge badge-primary">Ustoz o'zgartirgan</span>`
+                      : `<span class="badge badge-neutral">Jadval bo'yicha</span>`
+                    }
+                  </td>
+                </tr>
+              `).join("")}
             </tbody>
           </table>
         </div>
@@ -1138,32 +1316,38 @@
         <div class="card-header">
           <div>
             <div class="card-title">Bugungi darslar (${escapeHtml(formatUzDate(todayStr))})</div>
-            <div class="card-subtitle">Darslar har kuni tayyor turadi. Zarur bo'lsa, istalgan darsdan to'g'ridan-to'g'ri davomatga o'ting.</div>
+            <div class="card-subtitle">Har bir dars o'z jadvali bo'yicha. Istalgan darsdan to'g'ridan-to'g'ri davomatga o'ting.</div>
           </div>
         </div>
 
         <div class="schedule-grid">
-          ${lessons.map((l) => {
-            const eff = getEffectiveTime(l, todayStr);
+          ${lessons
+            .map((l) => ({ l, eff: getEffectiveTime(l, todayStr) }))
+            .sort((a, b) => Number(b.eff.hasLesson) - Number(a.eff.hasLesson) || a.eff.time.localeCompare(b.eff.time))
+            .map(({ l, eff }) => {
             const studentsCount = getStudentsByGroup(l.groupId).length;
             const savedToday = Boolean(db.attendance[getAttendanceKey(l.id, todayStr)]);
             return `
-              <div class="day-card today">
+              <div class="day-card ${eff.hasLesson ? "today" : ""}" style="${eff.hasLesson ? "" : "opacity:0.8;"}">
                 <div class="day-card-top">
                   <span class="badge badge-primary">${escapeHtml(getGroupName(l.groupId))}</span>
-                  <span class="badge ${savedToday ? "badge-success" : "badge-warning"}">
-                    ${savedToday ? "Davomat saqlangan" : "Kutilmoqda"}
-                  </span>
+                  ${eff.hasLesson ? `
+                    <span class="badge ${savedToday ? "badge-success" : "badge-warning"}">
+                      ${savedToday ? "Davomat saqlangan" : "Kutilmoqda"}
+                    </span>
+                  ` : `<span class="badge badge-neutral">Bugun dars yo'q</span>`}
                 </div>
                 <div style="font-weight:700; font-size:15px;">${escapeHtml(l.subject)}</div>
-                <div class="day-card-time">Soat ${escapeHtml(eff.time)}</div>
+                ${eff.hasLesson ? `<div class="day-card-time">Soat ${escapeHtml(eff.time)}</div>` : ""}
                 ${renderCountdown(l)}
                 <div class="muted" style="font-size:12.5px;">
-                  ${studentsCount} nafar talaba • ${eff.isCustom ? "Bugun maxsus soat" : "Odatiy soat"}
+                  ${studentsCount} nafar talaba • ${escapeHtml(formatSchedule(l))}${eff.isCustom ? " • bugun maxsus soat" : ""}
                 </div>
-                <button type="button" class="btn btn-primary btn-sm" data-go-attendance="${escapeHtml(l.id)}">
-                  Davomat belgilash
-                </button>
+                ${eff.hasLesson ? `
+                  <button type="button" class="btn btn-primary btn-sm" data-go-attendance="${escapeHtml(l.id)}">
+                    Davomat belgilash
+                  </button>
+                ` : ""}
               </div>
             `;
           }).join("")}
@@ -1173,8 +1357,8 @@
       <div class="card">
         <div class="card-header">
           <div>
-            <div class="card-title">Kunlik dars soatlarini boshqarish</div>
-            <div class="card-subtitle">Faqat o'zgargan kunlar uchun boshlanish soatini kiriting. Qolgan kunlarda odatiy soat (${escapeHtml(activeLesson.defaultTime)}) ko'rinadi.</div>
+            <div class="card-title">Dars jadvalini boshqarish</div>
+            <div class="card-subtitle">Avval haftalik jadvalni belgilang: qaysi kunlari va soat nechada. Pastdagi jadvalda esa alohida bir kun uchun soatni o'zgartirish yoki qo'shimcha dars qo'shish mumkin.</div>
           </div>
           <div class="toolbar-group">
             <div class="field">
@@ -1194,15 +1378,10 @@
           </div>
         </div>
 
-        <form id="teacher-default-time-form" class="alert alert-info" style="margin-bottom:16px;">
-          <div>
-            <strong>Odatiy (oxirgi belgilangan) soat: ${escapeHtml(activeLesson.defaultTime)}</strong>
-            <div style="font-size:12px;">Alohida soat kiritilmagan barcha kunlarda shu vaqt ko'rinadi.</div>
-          </div>
-          <div class="flex-gap">
-            <input id="teacher-default-time-input" class="input" ${TIME24_ATTRS} value="${escapeHtml(activeLesson.defaultTime)}" required style="width:130px;" />
-            <button type="submit" class="btn btn-primary btn-sm">Odatiy soatni saqlash</button>
-          </div>
+        <form id="teacher-schedule-form" class="sched-form" style="margin-bottom:18px;">
+          <div class="muted" style="margin-bottom:10px;">Hozirgi jadval: <strong>${escapeHtml(formatSchedule(activeLesson))}</strong></div>
+          ${renderScheduleEditor("teacher-sched-editor", activeLesson)}
+          <button type="submit" class="btn btn-primary" style="margin-top:12px;">Haftalik jadvalni saqlash</button>
         </form>
 
         <div class="table-wrap">
@@ -1227,19 +1406,21 @@
                       ${isToday ? `<span class="badge badge-primary" style="margin-left:6px;">Bugun</span>` : ""}
                     </td>
                     <td>${escapeHtml(formatUzWeekday(dateStr))}</td>
-                    <td class="mono"><strong>${escapeHtml(eff.time)}</strong></td>
+                    <td class="mono"><strong>${eff.hasLesson ? escapeHtml(eff.time) : `<span class="muted">—</span>`}</strong></td>
                     <td>
                       ${eff.isCustom
-                        ? `<span class="badge badge-primary">Maxsus soat</span>`
-                        : `<span class="badge badge-neutral">Odatiy</span>`
+                        ? `<span class="badge badge-primary">${getEffectiveTime({ ...activeLesson, timeOverrides: {} }, dateStr).hasLesson ? "Maxsus soat" : "Qo'shimcha dars"}</span>`
+                        : eff.hasLesson
+                          ? `<span class="badge badge-neutral">Jadval bo'yicha</span>`
+                          : `<span class="muted" style="font-size:12.5px;">Dars yo'q</span>`
                       }
                     </td>
                     <td>
                       <div class="flex-gap">
                         <input ${TIME24_ATTRS} class="input" value="${escapeHtml(eff.time)}" data-day-time-input="${escapeHtml(dateStr)}" style="width:125px; height:32px;" />
-                        <button type="button" class="btn btn-secondary btn-sm" data-save-day-time="${escapeHtml(dateStr)}">Saqlash</button>
+                        <button type="button" class="btn btn-secondary btn-sm" data-save-day-time="${escapeHtml(dateStr)}">${eff.hasLesson ? "Saqlash" : "Dars qo'shish"}</button>
                         ${eff.isCustom ? `
-                          <button type="button" class="btn btn-danger btn-sm" data-clear-day-time="${escapeHtml(dateStr)}">Odatiyga qaytarish</button>
+                          <button type="button" class="btn btn-danger btn-sm" data-clear-day-time="${escapeHtml(dateStr)}">Jadvalga qaytarish</button>
                         ` : ""}
                       </div>
                     </td>
@@ -1259,7 +1440,7 @@
     ui.teacherDraftKey = key;
     const existing = db.attendance[key];
     const eff = getEffectiveTime(lesson, dateStr);
-    ui.teacherDraftTime = existing ? existing.time : eff.time;
+    ui.teacherDraftTime = existing ? existing.time : (eff.time || lesson.defaultTime);
     const students = getStudentsByGroup(lesson.groupId);
     const records = {};
     students.forEach((s) => {
@@ -1490,9 +1671,8 @@
             <label for="tcg-subject">Fan nomi</label>
             <input id="tcg-subject" class="input" type="text" placeholder="Masalan: Ingliz tili" required />
           </div>
-          <div class="field">
-            <label for="tcg-time">Dars soati</label>
-            <input id="tcg-time" class="input" ${TIME24_ATTRS} value="14:00" required />
+          <div style="grid-column:1 / -1;">
+            ${renderScheduleEditor("tcg-sched", null)}
           </div>
           <button type="submit" class="btn btn-primary">Guruh ochish</button>
         </form>
@@ -1810,7 +1990,7 @@
         <div class="card-header">
           <div>
             <div class="card-title">Dars jadvalini boshqarish</div>
-            <div class="card-subtitle">Guruh, ustoz va odatiy boshlanish soatini biriktiring. Har bir kun jadvalda tayyor turadi.</div>
+            <div class="card-subtitle">Fan, guruh va ustozni tanlang, so'ng dars kunlari va har kun soatini belgilang.</div>
           </div>
         </div>
 
@@ -1831,9 +2011,8 @@
               ${teachers.map((t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.fullName)}</option>`).join("")}
             </select>
           </div>
-          <div class="field">
-            <label for="new-lesson-time">Odatiy soat</label>
-            <input id="new-lesson-time" class="input" ${TIME24_ATTRS} value="14:00" required />
+          <div style="grid-column:1 / -1;">
+            ${renderScheduleEditor("new-lesson-sched", null)}
           </div>
           <div>
             <button type="submit" class="btn btn-primary" style="width:100%;">Dars qo'shish</button>
@@ -1847,8 +2026,8 @@
                 <th>Fan</th>
                 <th>Guruh</th>
                 <th>Ustoz</th>
-                <th>Odatiy soat</th>
-                <th>Maxsus o'zgartirilgan kunlar</th>
+                <th>Haftalik jadval</th>
+                <th>Alohida o'zgartirilgan kunlar</th>
                 <th>Amallar</th>
               </tr>
             </thead>
@@ -1860,7 +2039,7 @@
                     <td><strong>${escapeHtml(l.subject)}</strong></td>
                     <td><span class="badge badge-primary">${escapeHtml(getGroupName(l.groupId))}</span></td>
                     <td>${escapeHtml(getUserName(l.teacherId))}</td>
-                    <td class="mono"><strong>${escapeHtml(l.defaultTime)}</strong></td>
+                    <td><strong>${escapeHtml(formatSchedule(l))}</strong></td>
                     <td>
                       ${overrideEntries.length === 0
                         ? `<span class="muted">Yo'q</span>`
@@ -2353,20 +2532,25 @@
         const name = document.getElementById("tcg-name").value.trim();
         const description = document.getElementById("tcg-desc").value.trim();
         const subject = document.getElementById("tcg-subject").value.trim();
-        const time = document.getElementById("tcg-time").value || "14:00";
         if (!name || !subject) return;
         if (isGroupNameTaken(name, null)) {
           showToast("Bunday nomli guruh allaqachon mavjud.", "error");
           return;
         }
+        const { schedule, error } = readScheduleEditor("tcg-sched");
+        if (error) {
+          showToast(error, "error");
+          return;
+        }
+        const time = firstScheduleTime(schedule);
         await mutate(
           "rpc_teacher_create_group",
-          { p_name: name, p_description: description, p_subject: subject, p_time: time },
+          { p_name: name, p_description: description, p_subject: subject, p_time: time, p_weekly_schedule: schedule },
           `"${name}" guruhi ochildi.`,
           () => {
             const gid = uid("grp");
             db.groups.push({ id: gid, name, description });
-            db.lessons.push({ id: uid("les"), subject, groupId: gid, teacherId: teacher.id, defaultTime: time, timeOverrides: {} });
+            db.lessons.push({ id: uid("les"), subject, groupId: gid, teacherId: teacher.id, defaultTime: time, weeklySchedule: schedule, timeOverrides: {} });
             return null;
           }
         );
@@ -2484,25 +2668,28 @@
         render();
       });
     }
-    const defForm = document.getElementById("teacher-default-time-form");
-    if (defForm) {
-      defForm.addEventListener("submit", async (e) => {
+    const schedForm = document.getElementById("teacher-schedule-form");
+    if (schedForm) {
+      schedForm.addEventListener("submit", async (e) => {
         e.preventDefault();
         const lesson = db.lessons.find((l) => l.id === ui.teacherScheduleLessonId);
-        const input = document.getElementById("teacher-default-time-input");
-        if (!lesson || !input.value) return;
-        if (IS_SUPABASE) {
-          await runRemoteMutation(
-            "rpc_teacher_set_default_time",
-            { p_lesson_id: lesson.id, p_time: input.value },
-            `Odatiy dars soati ${input.value} ga yangilandi.`
-          );
+        if (!lesson) return;
+        const { schedule, error } = readScheduleEditor("teacher-sched-editor");
+        if (error) {
+          showToast(error, "error");
           return;
         }
-        lesson.defaultTime = input.value;
-        saveDb(db);
-        showToast(`Odatiy dars soati ${lesson.defaultTime} ga yangilandi.`);
-        render();
+        const preview = formatSchedule({ ...lesson, weeklySchedule: schedule });
+        await mutate(
+          "rpc_teacher_set_schedule",
+          { p_lesson_id: lesson.id, p_weekly_schedule: schedule },
+          `Jadval saqlandi: ${preview}`,
+          () => {
+            lesson.weeklySchedule = schedule;
+            lesson.defaultTime = WEEK_ORDER.map((d) => schedule[d]).find(Boolean) || lesson.defaultTime;
+            return null;
+          }
+        );
       });
     }
     document.querySelectorAll("[data-save-day-time]").forEach((btn) => {
@@ -2535,14 +2722,14 @@
           await runRemoteMutation(
             "rpc_teacher_set_day_time",
             { p_lesson_id: lesson.id, p_date: dateStr, p_time: null },
-            `${formatUzShortDate(dateStr)} odatiy soatga qaytarildi.`
+            `${formatUzShortDate(dateStr)} jadvaldagi soatga qaytarildi.`
           );
           return;
         }
         if (!lesson.timeOverrides) return;
         delete lesson.timeOverrides[dateStr];
         saveDb(db);
-        showToast(`${formatUzShortDate(dateStr)} odatiy soatga qaytarildi.`);
+        showToast(`${formatUzShortDate(dateStr)} jadvaldagi soatga qaytarildi.`);
         render();
       });
     });
@@ -2611,7 +2798,8 @@
 
         // If teacher changed the time right on the attendance form, keep override in sync
         if (!lesson.timeOverrides) lesson.timeOverrides = {};
-        if (timeStr !== lesson.defaultTime) {
+        const scheduled = getEffectiveTime({ ...lesson, timeOverrides: {} }, dateStr);
+        if (!scheduled.hasLesson || timeStr !== scheduled.time) {
           lesson.timeOverrides[dateStr] = timeStr;
         } else {
           delete lesson.timeOverrides[dateStr];
@@ -2791,7 +2979,7 @@
                 <div style="font-weight:700; margin-bottom:8px;">Biriktirilgan guruhlar</div>
                 ${teacherLessons.length ? `
                   <ul style="margin:0 0 12px 18px; padding:0;">
-                    ${teacherLessons.map((l) => `<li><strong>${escapeHtml(getGroupName(l.groupId))}</strong> — ${escapeHtml(l.subject)} (soat ${escapeHtml(l.defaultTime)})</li>`).join("")}
+                    ${teacherLessons.map((l) => `<li><strong>${escapeHtml(getGroupName(l.groupId))}</strong> — ${escapeHtml(l.subject)} (${escapeHtml(formatSchedule(l))})</li>`).join("")}
                   </ul>
                 ` : `<div class="muted" style="margin-bottom:12px;">Hali hech qaysi guruhga biriktirilmagan.</div>`}
                 ${db.groups.length ? `
@@ -2806,10 +2994,8 @@
                       <label for="attach-subject">Fan nomi</label>
                       <input id="attach-subject" class="input" type="text" placeholder="Masalan: Ingliz tili" required />
                     </div>
-                    <div class="field">
-                      <label for="attach-time">Odatiy soat (keyin ustoz o'zi o'zgartira oladi)</label>
-                      <input id="attach-time" class="input" ${TIME24_ATTRS} value="14:00" required />
-                    </div>
+                    ${renderScheduleEditor("attach-sched", null)}
+                    <div class="muted" style="font-size:12.5px;">Keyin ustoz jadvalni o'zi ham o'zgartira oladi.</div>
                     <button type="submit" class="btn btn-secondary">Guruhga biriktirish</button>
                   </form>
                 ` : `<div class="muted">Avval "Guruhlar va jadval" bo'limida guruh yarating.</div>`}
@@ -2824,19 +3010,24 @@
             e.preventDefault();
             const groupId = document.getElementById("attach-group").value;
             const subject = document.getElementById("attach-subject").value.trim();
-            const time = document.getElementById("attach-time").value || "14:00";
             if (!groupId || !subject) return;
-            const msg = `${target.fullName} "${getGroupName(groupId)}" guruhiga biriktirildi.`;
+            const { schedule, error } = readScheduleEditor("attach-sched");
+            if (error) {
+              showToast(error, "error");
+              return;
+            }
+            const time = firstScheduleTime(schedule);
+            const msg = `${target.fullName} "${getGroupName(groupId)}" guruhiga biriktirildi: ${formatSchedule({ weeklySchedule: schedule })}`;
             closeModal();
             if (IS_SUPABASE) {
               await runRemoteMutation(
                 "rpc_admin_create_lesson",
-                { p_subject: subject, p_group_id: groupId, p_teacher_id: target.id, p_default_time: time },
+                { p_subject: subject, p_group_id: groupId, p_teacher_id: target.id, p_default_time: time, p_weekly_schedule: schedule },
                 msg
               );
               return;
             }
-            db.lessons.push({ id: uid("les"), subject, groupId, teacherId: target.id, defaultTime: time, timeOverrides: {} });
+            db.lessons.push({ id: uid("les"), subject, groupId, teacherId: target.id, defaultTime: time, weeklySchedule: schedule, timeOverrides: {} });
             saveDb(db);
             showToast(msg);
             render();
@@ -3051,11 +3242,16 @@
         const subject = document.getElementById("new-lesson-subject").value.trim();
         const groupId = document.getElementById("new-lesson-group").value;
         const teacherId = document.getElementById("new-lesson-teacher").value;
-        const defaultTime = document.getElementById("new-lesson-time").value || "14:00";
         if (!subject || !groupId || !teacherId) {
           showToast("Guruh va ustoz mavjudligini tekshiring.", "error");
           return;
         }
+        const { schedule, error } = readScheduleEditor("new-lesson-sched");
+        if (error) {
+          showToast(error, "error");
+          return;
+        }
+        const defaultTime = firstScheduleTime(schedule);
         if (IS_SUPABASE) {
           await runRemoteMutation(
             "rpc_admin_create_lesson",
@@ -3063,9 +3259,10 @@
               p_subject: subject,
               p_group_id: groupId,
               p_teacher_id: teacherId,
-              p_default_time: defaultTime
+              p_default_time: defaultTime,
+              p_weekly_schedule: schedule
             },
-            `"${subject}" darsi jadvalga qo'shildi.`
+            `"${subject}" darsi jadvalga qo'shildi: ${formatSchedule({ weeklySchedule: schedule })}`
           );
           return;
         }
@@ -3075,6 +3272,7 @@
           groupId,
           teacherId,
           defaultTime,
+          weeklySchedule: schedule,
           timeOverrides: {}
         });
         saveDb(db);
@@ -3099,12 +3297,12 @@
                   ${teachers.map((t) => `<option value="${escapeHtml(t.id)}" ${t.id === lesson.teacherId ? "selected" : ""}>${escapeHtml(t.fullName)}</option>`).join("")}
                 </select>
               </div>
-              <div class="field">
-                <label for="modal-lesson-default">Odatiy boshlanish soati</label>
-                <input id="modal-lesson-default" class="input" ${TIME24_ATTRS} value="${escapeHtml(lesson.defaultTime)}" required />
+              ${renderScheduleEditor("modal-lesson-sched", lesson)}
+              <div class="muted" style="font-size:13px; border-top:1px solid var(--border); padding-top:12px;">
+                Faqat bitta kun uchun boshqa soat yoki qo'shimcha dars kerak bo'lsa (ixtiyoriy):
               </div>
               <div class="field">
-                <label for="modal-lesson-date">Alohida kun (ixtiyoriy)</label>
+                <label for="modal-lesson-date">Kun</label>
                 <input id="modal-lesson-date" class="input" type="date" value="${escapeHtml(getTodayISO())}" />
               </div>
               <div class="field">
@@ -3122,9 +3320,14 @@
         document.getElementById("modal-lesson-form").addEventListener("submit", async (e) => {
           e.preventDefault();
           const nextTeacherId = document.getElementById("modal-lesson-teacher").value;
-          const nextDefaultTime = document.getElementById("modal-lesson-default").value || lesson.defaultTime;
           const customDate = document.getElementById("modal-lesson-date").value;
-          const customTime = document.getElementById("modal-lesson-custom-time").value;
+          const customTime = normalizeTime24(document.getElementById("modal-lesson-custom-time").value);
+          const { schedule, error } = readScheduleEditor("modal-lesson-sched");
+          if (error) {
+            showToast(error, "error");
+            return;
+          }
+          const nextDefaultTime = firstScheduleTime(schedule);
           if (IS_SUPABASE) {
             closeModal();
             await runRemoteMutation(
@@ -3134,14 +3337,16 @@
                 p_teacher_id: nextTeacherId,
                 p_default_time: nextDefaultTime,
                 p_custom_date: customDate && customTime ? customDate : null,
-                p_custom_time: customDate && customTime ? customTime : null
+                p_custom_time: customDate && customTime ? customTime : null,
+                p_weekly_schedule: schedule
               },
-              "Dars jadvali yangilandi."
+              `Dars jadvali yangilandi: ${formatSchedule({ weeklySchedule: schedule })}`
             );
             return;
           }
           if (nextTeacherId) lesson.teacherId = nextTeacherId;
           lesson.defaultTime = nextDefaultTime;
+          lesson.weeklySchedule = schedule;
           if (customDate && customTime) {
             if (!lesson.timeOverrides) lesson.timeOverrides = {};
             lesson.timeOverrides[customDate] = customTime;
