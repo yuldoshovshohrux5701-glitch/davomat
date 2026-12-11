@@ -1,38 +1,38 @@
 /* ===== Kunduzgi rejim: pushti va oq ===== */
 :root {
   color-scheme: light;
-  --bg-page: #fdf5f8;
+  --bg-page: #f9f5f7;
   --bg-surface: #ffffff;
-  --bg-subtle: #fff7fa;
-  --bg-hover-row: #fff3f8;
+  --bg-subtle: #fbf6f8;
+  --bg-hover-row: #fcf1f6;
 
   /* Yon panel */
   --bg-sidebar: #ffffff;
-  --sidebar-text: #7a5a6b;
-  --sidebar-text-strong: #4a2a3b;
-  --sidebar-muted: #b0909f;
-  --sidebar-line: #f6e1ea;
+  --sidebar-text: #5a4050;
+  --sidebar-text-strong: #2f1a27;
+  --sidebar-muted: #86697a;
+  --sidebar-line: #ecdbe3;
   --bg-sidebar-hover: #fdf0f6;
   --bg-sidebar-active: #fbe3ee;
-  --sidebar-active-text: #d6408a;
+  --sidebar-active-text: #b8306f;
 
-  --text-main: #45273a;
-  --text-secondary: #74586a;
-  --text-muted: #a08493;
+  --text-main: #2b1824;
+  --text-secondary: #563e4d;
+  --text-muted: #7c6170;
   --text-on-dark: #ffffff;
   --on-primary: #ffffff;
 
-  --border: #f5e1ea;
-  --border-strong: #ecc8d8;
+  --border: #ecdde4;
+  --border-strong: #dcc1cd;
 
-  --primary: #e0559b;
-  --primary-hover: #c9437f;
+  --primary: #cf3f85;
+  --primary-hover: #b53272;
   --primary-soft: #fdeef5;
   --primary-border: #f7c7dd;
-  --primary-ring: rgba(224, 85, 155, 0.18);
-  --primary-text: #b23574;
+  --primary-ring: rgba(207, 63, 133, 0.2);
+  --primary-text: #a02a63;
 
-  --hero-gradient: linear-gradient(135deg, #f6a5c8 0%, #ea6fab 55%, #d9488f 100%);
+  --hero-gradient: linear-gradient(135deg, #d9539a 0%, #c43f84 55%, #a93070 100%);
 
   --success: #2f9e74;
   --success-soft: #edf9f3;
@@ -72,20 +72,20 @@
   --bg-hover-row: #2e202b;
 
   --bg-sidebar: #20161d;
-  --sidebar-text: #cdb2c1;
+  --sidebar-text: #e0cad6;
   --sidebar-text-strong: #fbeef4;
-  --sidebar-muted: #94788a;
+  --sidebar-muted: #b297a6;
   --sidebar-line: #33242f;
   --bg-sidebar-hover: #2d1f29;
   --bg-sidebar-active: rgba(242, 127, 178, 0.16);
   --sidebar-active-text: #f59cc4;
 
-  --text-main: #f8e9f0;
-  --text-secondary: #d4b9c8;
-  --text-muted: #a3889a;
+  --text-main: #fff6fa;
+  --text-secondary: #e6d2dd;
+  --text-muted: #bfa5b4;
   --on-primary: #2a1020;
 
-  --border: #3a2934;
+  --border: #3f2d39;
   --border-strong: #523a4a;
 
   --primary: #ee7fb3;
@@ -95,7 +95,7 @@
   --primary-ring: rgba(238, 127, 179, 0.25);
   --primary-text: #f6a9cc;
 
-  --hero-gradient: linear-gradient(135deg, #8a3563 0%, #a8447a 55%, #c2568f 100%);
+  --hero-gradient: linear-gradient(135deg, #7a2b57 0%, #94386c 55%, #a8447a 100%);
 
   --success: #5cc99c;
   --success-soft: rgba(92, 201, 156, 0.12);
@@ -1442,4 +1442,16 @@ html, body {
   .topbar-right {
     gap: 8px;
   }
+}
+
+/* Ko'z uchun qulaylik: biroz kattaroq va aniqroq matn */
+html, body {
+  font-size: 14.5px;
+  line-height: 1.6;
+}
+body {
+  font-weight: 500;
+}
+.muted, .subtitle {
+  color: var(--text-muted);
 }
