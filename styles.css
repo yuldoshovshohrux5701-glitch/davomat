@@ -921,6 +921,7 @@ tbody tr.row-alert td:first-child {
   place-items: center;
   padding: 20px;
   z-index: 50;
+  overflow-y: auto;
 }
 
 .modal-dialog {
