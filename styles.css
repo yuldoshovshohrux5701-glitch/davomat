@@ -1,44 +1,124 @@
+/* ===== Kunduzgi rejim: pushti va oq ===== */
 :root {
-  --bg-page: #f3f5f9;
+  color-scheme: light;
+  --bg-page: #fdf5f8;
   --bg-surface: #ffffff;
-  --bg-subtle: #f8fafc;
-  --bg-sidebar: #0f172a;
-  --bg-sidebar-hover: rgba(255, 255, 255, 0.08);
-  --bg-sidebar-active: #2563eb;
+  --bg-subtle: #fff7fa;
+  --bg-hover-row: #fff3f8;
 
-  --text-main: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
-  --text-on-dark: #f8fafc;
+  /* Yon panel */
+  --bg-sidebar: #ffffff;
+  --sidebar-text: #7a5a6b;
+  --sidebar-text-strong: #4a2a3b;
+  --sidebar-muted: #b0909f;
+  --sidebar-line: #f6e1ea;
+  --bg-sidebar-hover: #fdf0f6;
+  --bg-sidebar-active: #fbe3ee;
+  --sidebar-active-text: #d6408a;
 
-  --border: #e2e8f0;
-  --border-strong: #cbd5e1;
+  --text-main: #45273a;
+  --text-secondary: #74586a;
+  --text-muted: #a08493;
+  --text-on-dark: #ffffff;
+  --on-primary: #ffffff;
 
-  --primary: #2563eb;
-  --primary-hover: #1d4ed8;
-  --primary-soft: #eff6ff;
-  --primary-border: #bfdbfe;
+  --border: #f5e1ea;
+  --border-strong: #ecc8d8;
 
-  --success: #059669;
-  --success-soft: #ecfdf5;
-  --success-border: #a7f3d0;
+  --primary: #e0559b;
+  --primary-hover: #c9437f;
+  --primary-soft: #fdeef5;
+  --primary-border: #f7c7dd;
+  --primary-ring: rgba(224, 85, 155, 0.18);
+  --primary-text: #b23574;
 
-  --warning: #d97706;
-  --warning-soft: #fffbeb;
-  --warning-border: #fde68a;
+  --hero-gradient: linear-gradient(135deg, #f6a5c8 0%, #ea6fab 55%, #d9488f 100%);
 
-  --danger: #dc2626;
-  --danger-soft: #fef2f2;
-  --danger-border: #fecaca;
+  --success: #2f9e74;
+  --success-soft: #edf9f3;
+  --success-border: #bfe8d4;
+  --success-text: #23795a;
 
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
-  --shadow-md: 0 4px 14px rgba(15, 23, 42, 0.06);
-  --shadow-lg: 0 14px 36px rgba(15, 23, 42, 0.12);
+  --warning: #d0892a;
+  --warning-soft: #fff8ec;
+  --warning-border: #f6dcae;
+  --warning-text: #95601a;
 
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --danger: #d6455d;
+  --danger-soft: #fff0f2;
+  --danger-border: #f8c9d1;
+  --danger-text: #a3263c;
+  --danger-hover-bg: #ffe3e8;
+
+  --toast-bg: #4a2a3b;
+  --backdrop: rgba(74, 42, 59, 0.45);
+
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --shadow-sm: 0 1px 3px rgba(214, 64, 138, 0.06);
+  --shadow-md: 0 6px 20px rgba(214, 64, 138, 0.08);
+  --shadow-lg: 0 18px 44px rgba(150, 40, 95, 0.14);
+
+  --font-sans: "Nunito", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+/* ===== Kechki rejim ===== */
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-page: #1a1218;
+  --bg-surface: #241921;
+  --bg-subtle: #2b1e28;
+  --bg-hover-row: #2e202b;
+
+  --bg-sidebar: #20161d;
+  --sidebar-text: #cdb2c1;
+  --sidebar-text-strong: #fbeef4;
+  --sidebar-muted: #94788a;
+  --sidebar-line: #33242f;
+  --bg-sidebar-hover: #2d1f29;
+  --bg-sidebar-active: rgba(242, 127, 178, 0.16);
+  --sidebar-active-text: #f59cc4;
+
+  --text-main: #f8e9f0;
+  --text-secondary: #d4b9c8;
+  --text-muted: #a3889a;
+  --on-primary: #2a1020;
+
+  --border: #3a2934;
+  --border-strong: #523a4a;
+
+  --primary: #ee7fb3;
+  --primary-hover: #f59cc4;
+  --primary-soft: rgba(238, 127, 179, 0.13);
+  --primary-border: #6a3a55;
+  --primary-ring: rgba(238, 127, 179, 0.25);
+  --primary-text: #f6a9cc;
+
+  --hero-gradient: linear-gradient(135deg, #8a3563 0%, #a8447a 55%, #c2568f 100%);
+
+  --success: #5cc99c;
+  --success-soft: rgba(92, 201, 156, 0.12);
+  --success-border: #2f5d49;
+  --success-text: #7fd9b2;
+
+  --warning: #e8ad5c;
+  --warning-soft: rgba(232, 173, 92, 0.12);
+  --warning-border: #5e4524;
+  --warning-text: #f0c487;
+
+  --danger: #f17a8e;
+  --danger-soft: rgba(241, 122, 142, 0.12);
+  --danger-border: #643040;
+  --danger-text: #f6a0ae;
+  --danger-hover-bg: rgba(241, 122, 142, 0.2);
+
+  --toast-bg: #3a2733;
+  --backdrop: rgba(10, 5, 9, 0.65);
+
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.3);
+  --shadow-lg: 0 18px 44px rgba(0, 0, 0, 0.45);
 }
 
 * {
@@ -75,7 +155,7 @@ button {
 }
 
 .auth-hero {
-  background: linear-gradient(145deg, #0f172a 0%, #1e3a8a 60%, #2563eb 100%);
+  background: var(--hero-gradient);
   color: #ffffff;
   padding: 48px 56px;
   display: flex;
@@ -167,7 +247,7 @@ button {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #60a5fa;
+  background: #ffffff;
   flex-shrink: 0;
 }
 
@@ -270,7 +350,8 @@ button {
 
 .sidebar {
   background: var(--bg-sidebar);
-  color: var(--text-on-dark);
+  color: var(--sidebar-text-strong);
+  border-right: 1px solid var(--sidebar-line);
   display: flex;
   flex-direction: column;
   padding: 20px 14px;
@@ -284,7 +365,7 @@ button {
   align-items: center;
   gap: 11px;
   padding: 6px 10px 20px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  border-bottom: 1px solid var(--sidebar-line);
   margin-bottom: 16px;
 }
 
@@ -311,7 +392,7 @@ button {
   border-radius: 10px;
   border: none;
   background: transparent;
-  color: #cbd5e1;
+  color: var(--sidebar-text);
   font-weight: 500;
   text-align: left;
   transition: background 0.15s, color 0.15s;
@@ -319,12 +400,13 @@ button {
 
 .nav-item:hover {
   background: var(--bg-sidebar-hover);
-  color: #ffffff;
+  color: var(--sidebar-text-strong);
 }
 
 .nav-item.active {
   background: var(--bg-sidebar-active);
-  color: #ffffff;
+  color: var(--sidebar-active-text);
+  font-weight: 700;
 }
 
 .nav-icon {
@@ -337,7 +419,7 @@ button {
 }
 
 .sidebar-footer {
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  border-top: 1px solid var(--sidebar-line);
   padding-top: 14px;
   display: flex;
   flex-direction: column;
@@ -347,18 +429,18 @@ button {
 .user-chip {
   padding: 8px 10px;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--bg-sidebar-hover);
 }
 
 .user-chip-name {
   font-weight: 600;
   font-size: 13.5px;
-  color: #ffffff;
+  color: var(--sidebar-text-strong);
 }
 
 .user-chip-meta {
   font-size: 12px;
-  color: #94a3b8;
+  color: var(--sidebar-muted);
 }
 
 .main-area {
@@ -498,7 +580,7 @@ button {
 
 /* Hero today banner for Student */
 .today-hero {
-  background: linear-gradient(120deg, #1d4ed8 0%, #2563eb 55%, #3b82f6 100%);
+  background: var(--hero-gradient);
   color: #ffffff;
   border-radius: var(--radius-lg);
   padding: 24px 26px;
@@ -594,7 +676,7 @@ button {
 .input:focus, .select:focus {
   outline: none;
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+  box-shadow: 0 0 0 3px var(--primary-ring);
 }
 
 /* Buttons */
@@ -624,7 +706,7 @@ button {
 
 .btn-primary {
   background: var(--primary);
-  color: #ffffff;
+  color: var(--on-primary);
 }
 
 .btn-primary:hover {
@@ -648,18 +730,18 @@ button {
 }
 
 .btn-danger:hover {
-  background: #fee2e2;
+  background: var(--danger-hover-bg);
 }
 
 .btn-ghost-dark {
-  background: rgba(255, 255, 255, 0.08);
-  color: #e2e8f0;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: transparent;
+  color: var(--sidebar-text);
+  border: 1px solid var(--sidebar-line);
 }
 
 .btn-ghost-dark:hover {
-  background: rgba(255, 255, 255, 0.15);
-  color: #ffffff;
+  background: var(--bg-sidebar-hover);
+  color: var(--sidebar-active-text);
 }
 
 /* Badges */
@@ -742,7 +824,7 @@ tbody tr:last-child td {
 }
 
 tbody tr:hover {
-  background: #fafcff;
+  background: var(--bg-hover-row);
 }
 
 tbody tr.row-alert {
@@ -750,7 +832,7 @@ tbody tr.row-alert {
 }
 
 tbody tr.row-alert:hover {
-  background: #fee2e2;
+  background: var(--danger-hover-bg);
 }
 
 tbody tr.row-alert td:first-child {
@@ -782,19 +864,19 @@ tbody tr.row-alert td:first-child {
 .status-btn.active-present {
   background: var(--success);
   border-color: var(--success);
-  color: #ffffff;
+  color: var(--on-primary);
 }
 
 .status-btn.active-absent {
   background: var(--danger);
   border-color: var(--danger);
-  color: #ffffff;
+  color: var(--on-primary);
 }
 
 .status-btn.active-excused {
   background: var(--warning);
   border-color: var(--warning);
-  color: #ffffff;
+  color: var(--on-primary);
 }
 
 /* Toolbar & Tabs */
@@ -851,19 +933,19 @@ tbody tr.row-alert td:first-child {
 .alert-info {
   background: var(--primary-soft);
   border-color: var(--primary-border);
-  color: #1e40af;
+  color: var(--primary-text);
 }
 
 .alert-danger {
   background: var(--danger-soft);
   border-color: var(--danger-border);
-  color: #991b1b;
+  color: var(--danger-text);
 }
 
 .alert-warning {
   background: var(--warning-soft);
   border-color: var(--warning-border);
-  color: #92400e;
+  color: var(--warning-text);
 }
 
 .empty-state {
@@ -916,7 +998,7 @@ tbody tr.row-alert td:first-child {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(15, 23, 42, 0.55);
+  background: var(--backdrop);
   display: grid;
   place-items: center;
   padding: 20px;
@@ -970,7 +1052,7 @@ tbody tr.row-alert td:first-child {
 }
 
 .toast {
-  background: #0f172a;
+  background: var(--toast-bg);
   color: #ffffff;
   padding: 11px 16px;
   border-radius: 10px;
@@ -981,11 +1063,11 @@ tbody tr.row-alert td:first-child {
 }
 
 .toast.success {
-  border-left: 4px solid #10b981;
+  border-left: 4px solid var(--success);
 }
 
 .toast.error {
-  border-left: 4px solid #ef4444;
+  border-left: 4px solid var(--danger);
 }
 
 @keyframes toastIn {
@@ -1079,16 +1161,16 @@ body.is-busy::before {
   border-radius: 999px;
   font-size: 13px;
   font-weight: 600;
-  background: rgba(37, 99, 235, 0.12);
+  background: var(--primary-soft);
   color: var(--primary);
 }
 .countdown[data-state="live"] {
-  background: rgba(22, 163, 74, 0.14);
-  color: #15803d;
+  background: var(--success-soft);
+  color: var(--success-text);
 }
 .countdown[data-state="later"],
 .countdown[data-state="none"] {
-  background: rgba(100, 116, 139, 0.14);
+  background: var(--bg-subtle);
   color: var(--text-secondary);
 }
 .today-hero .countdown {
@@ -1142,7 +1224,7 @@ body.is-busy::before {
 }
 .sched-mode-btn.active {
   background: var(--primary);
-  color: #fff;
+  color: var(--on-primary);
 }
 .sched-once {
   display: grid;
@@ -1237,7 +1319,7 @@ body.is-busy::before {
   border-radius: 6px;
   border: 2px solid var(--border-strong);
   background: var(--bg-surface);
-  color: #fff;
+  color: var(--on-primary);
   font-size: 13px;
   line-height: 1;
 }
@@ -1274,5 +1356,90 @@ body.is-busy::before {
 @media (max-width: 520px) {
   .sched-days {
     grid-template-columns: 1fr;
+  }
+}
+
+/* ===== Latofat: umumiy nozik ko'rinish ===== */
+html, body {
+  transition: background-color 0.25s, color 0.25s;
+}
+.sidebar-brand .brand-icon {
+  color: var(--on-primary);
+  background: var(--hero-gradient);
+  border-radius: 50%;
+  font-weight: 800;
+}
+.sidebar-brand .brand-title {
+  color: var(--primary-text);
+  font-weight: 800;
+}
+.sidebar-brand .brand-sub {
+  color: var(--sidebar-muted);
+  opacity: 1;
+}
+.auth-hero .brand-icon {
+  border-radius: 50%;
+}
+.page-title {
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+.btn {
+  border-radius: 999px;
+}
+.btn-primary {
+  box-shadow: 0 4px 14px var(--primary-ring);
+}
+.nav-item {
+  border-radius: 999px;
+  padding-left: 18px;
+}
+.mobile-menu-btn {
+  border-radius: 999px;
+}
+
+/* ===== Kun / Tun almashtirgich (yuqori o'ng burchak) ===== */
+.theme-switch {
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.theme-switch button {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 11px;
+  border-radius: 999px;
+  line-height: 1.4;
+  transition: background 0.15s, color 0.15s;
+}
+.theme-switch button:hover {
+  color: var(--primary);
+}
+.theme-switch button.active {
+  background: var(--primary);
+  color: var(--on-primary);
+  box-shadow: 0 2px 8px var(--primary-ring);
+}
+.theme-switch-floating {
+  position: fixed;
+  top: 14px;
+  right: 16px;
+  z-index: 30;
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-sm);
+}
+@media (max-width: 640px) {
+  .topbar-right .date-pill {
+    display: none;
+  }
+  .topbar-right {
+    gap: 8px;
   }
 }

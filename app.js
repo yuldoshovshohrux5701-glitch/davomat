@@ -12,6 +12,32 @@
   const SHOW_DEMO_HINTS = APP_CFG.SHOW_DEMO_HINTS !== false;
   const MIN_PASSWORD_LENGTH = 6;
 
+  // ==================== KUNDUZGI / KECHKI REJIM ====================
+  const THEME_KEY = "hemis_davomat_theme";
+  function getTheme() {
+    return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+  }
+  function setTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem(THEME_KEY, theme); } catch (_) { /* e'tiborsiz */ }
+    document.querySelectorAll("[data-theme-set]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.themeSet === theme);
+    });
+  }
+  function renderThemeSwitch(floating) {
+    const t = getTheme();
+    return `
+      <div class="theme-switch ${floating ? "theme-switch-floating" : ""}" role="group" aria-label="Rejim">
+        <button type="button" data-theme-set="light" class="${t === "light" ? "active" : ""}">Kun</button>
+        <button type="button" data-theme-set="dark" class="${t === "dark" ? "active" : ""}">Tun</button>
+      </div>
+    `;
+  }
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest && e.target.closest("[data-theme-set]");
+    if (btn) setTheme(btn.dataset.themeSet);
+  });
+
   // Soat maydonlari: brauzer tilidan qat'i nazar doim 24 soatlik (AM/PM yo'q), masalan 14:00
   const TIME24_PATTERN = "([01][0-9]|2[0-3]):[0-5][0-9]";
   const TIME24_ATTRS = `type="text" inputmode="numeric" maxlength="5" autocomplete="off" placeholder="14:00" pattern="${TIME24_PATTERN}" title="24 soatlik formatda kiriting, masalan 09:30 yoki 18:00" data-time24`;
@@ -679,8 +705,8 @@
     return `
       <div class="sched-editor" id="${escapeHtml(id)}" data-mode="${isOnce ? "once" : "weekly"}">
         <div class="sched-mode" role="tablist">
-          <button type="button" class="sched-mode-btn ${isOnce ? "" : "active"}" data-sched-mode="weekly">🔁 Har hafta</button>
-          <button type="button" class="sched-mode-btn ${isOnce ? "active" : ""}" data-sched-mode="once">📅 Faqat bir kun</button>
+          <button type="button" class="sched-mode-btn ${isOnce ? "" : "active"}" data-sched-mode="weekly">Har hafta</button>
+          <button type="button" class="sched-mode-btn ${isOnce ? "active" : ""}" data-sched-mode="once">Faqat bir kun</button>
         </div>
         <div class="sched-once">
           <label class="sched-once-field">
@@ -983,6 +1009,7 @@
 
     return `
       <div class="auth-page">
+        ${renderThemeSwitch(true)}
         <section class="auth-hero">
           <div class="brand-mark">
             <div class="brand-icon">H</div>
@@ -2190,7 +2217,6 @@
                 data-nav-tab="${item.tabKey}"
                 data-nav-id="${item.id}"
               >
-                <span class="nav-icon">•</span>
                 <span>${escapeHtml(item.label)}</span>
               </button>
             `).join("")}
@@ -2217,6 +2243,7 @@
             <div class="topbar-right">
               ${IS_SUPABASE ? `<button type="button" id="refresh-data-btn" class="btn btn-secondary btn-sm">Yangilash</button>` : ""}
               <span class="date-pill">${escapeHtml(formatUzDate(getTodayISO()))} • ${escapeHtml(formatUzWeekday(getTodayISO()))}</span>
+              ${renderThemeSwitch(false)}
             </div>
           </header>
 
@@ -2287,6 +2314,7 @@
   function renderForcePasswordChange(user) {
     return `
       <div style="min-height:100vh; display:grid; place-items:center; padding:24px;">
+        ${renderThemeSwitch(true)}
         <div class="card" style="max-width:420px; width:100%;">
           <div class="card-title" style="margin-bottom:6px;">Yangi parol o'rnating</div>
           <p class="muted" style="margin-bottom:16px;">
