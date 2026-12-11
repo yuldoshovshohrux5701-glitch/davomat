@@ -931,6 +931,11 @@ tbody tr.row-alert td:first-child {
   box-shadow: var(--shadow-lg);
   border: 1px solid var(--border);
   padding: 22px;
+  /* Uzun oyna ekranga sig'masa, ichida pastga aylantirish mumkin bo'lsin */
+  max-height: calc(100vh - 40px);
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .modal-header {
