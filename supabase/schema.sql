@@ -27,8 +27,10 @@ CREATE TABLE IF NOT EXISTS public.app_users (
   must_change_password BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
--- Eski versiyadan yangilanganda ustunni qo'shish
+-- Eski versiyadan yangilanganda ustunlarni qo'shish
 ALTER TABLE public.app_users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT TRUE;
+-- Ustozga guruhlarni boshqarish ruxsati (admin har bir ustozga alohida beradi)
+ALTER TABLE public.app_users ADD COLUMN IF NOT EXISTS can_manage_groups BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE TABLE IF NOT EXISTS public.app_sessions (
   token TEXT PRIMARY KEY,
@@ -196,8 +198,79 @@ AS $$
     'fullName', p_user.full_name,
     'login', p_user.login,
     'groupId', p_user.group_id,
-    'mustChangePassword', p_user.must_change_password
+    'mustChangePassword', p_user.must_change_password,
+    'canManageGroups', (p_user.role = 'teacher' AND p_user.can_manage_groups)
   );
+$$;
+
+-- Ustoz guruhlarni boshqarish ruxsatiga egami?
+CREATE OR REPLACE FUNCTION public._require_group_manager(p_token TEXT)
+RETURNS public.app_users
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_user public.app_users;
+BEGIN
+  v_user := public._require_role(p_token, 'teacher');
+  IF NOT v_user.can_manage_groups THEN
+    RAISE EXCEPTION 'Sizda guruhlarni boshqarish ruxsati yo''q. Admin bilan bog''laning.' USING ERRCODE = '42501';
+  END IF;
+  RETURN v_user;
+END;
+$$;
+
+-- Ustoz shu guruhda dars beradimi?
+CREATE OR REPLACE FUNCTION public._teacher_has_group(p_teacher_id TEXT, p_group_id TEXT)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SET search_path = public
+AS $$
+  SELECT EXISTS (SELECT 1 FROM public.lessons WHERE teacher_id = p_teacher_id AND group_id = p_group_id);
+$$;
+
+-- Login formati va bandligini tekshirish (p_exclude_id — tahrirlanayotgan foydalanuvchi)
+CREATE OR REPLACE FUNCTION public._check_login(p_login TEXT, p_exclude_id TEXT)
+RETURNS TEXT
+LANGUAGE plpgsql
+STABLE
+SET search_path = public
+AS $$
+BEGIN
+  IF trim(COALESCE(p_login, '')) !~ '^[A-Za-z0-9._-]{3,40}$' THEN
+    RAISE EXCEPTION 'Login 3–40 ta lotin harf, raqam, nuqta, chiziqchadan iborat bo''lishi kerak' USING ERRCODE = '22023';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM public.app_users
+    WHERE lower(login) = lower(trim(p_login)) AND id IS DISTINCT FROM p_exclude_id
+  ) THEN
+    RAISE EXCEPTION 'Bu login band. Boshqa login tanlang.' USING ERRCODE = '23505';
+  END IF;
+  RETURN trim(p_login);
+END;
+$$;
+
+-- Guruh nomini tekshirish (p_exclude_id — tahrirlanayotgan guruh)
+CREATE OR REPLACE FUNCTION public._check_group_name(p_name TEXT, p_exclude_id TEXT)
+RETURNS TEXT
+LANGUAGE plpgsql
+STABLE
+SET search_path = public
+AS $$
+BEGIN
+  IF length(trim(COALESCE(p_name, ''))) = 0 THEN
+    RAISE EXCEPTION 'Guruh nomi kiritilmagan' USING ERRCODE = '22023';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM public.groups
+    WHERE lower(name) = lower(trim(p_name)) AND id IS DISTINCT FROM p_exclude_id
+  ) THEN
+    RAISE EXCEPTION 'Bunday nomli guruh allaqachon mavjud' USING ERRCODE = '23505';
+  END IF;
+  RETURN trim(p_name);
+END;
 $$;
 
 -- Saqlash funksiyalari endi JSONB (yangilangan ma'lumot) qaytaradi. Qaytaradigan turini
@@ -206,7 +279,7 @@ DROP FUNCTION IF EXISTS public.rpc_teacher_set_default_time(TEXT, TEXT, TEXT);
 DROP FUNCTION IF EXISTS public.rpc_teacher_set_day_time(TEXT, TEXT, DATE, TEXT);
 DROP FUNCTION IF EXISTS public.rpc_teacher_save_attendance(TEXT, TEXT, DATE, TEXT, JSONB);
 DROP FUNCTION IF EXISTS public.rpc_admin_create_user(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT);
-DROP FUNCTION IF EXISTS public.rpc_admin_update_user(TEXT, TEXT, TEXT, TEXT, TEXT);
+DROP FUNCTION IF EXISTS public.rpc_admin_update_user(TEXT, TEXT, TEXT, TEXT, TEXT); -- eski versiya (ruxsat parametrisiz)
 DROP FUNCTION IF EXISTS public.rpc_admin_change_password(TEXT, TEXT, TEXT);
 DROP FUNCTION IF EXISTS public.rpc_admin_delete_user(TEXT, TEXT);
 DROP FUNCTION IF EXISTS public.rpc_admin_create_group(TEXT, TEXT, TEXT);
@@ -334,7 +407,8 @@ BEGIN
     ) ORDER BY g.name), '[]'::jsonb) INTO v_groups FROM public.groups g;
 
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
-      'id', u.id, 'role', u.role, 'fullName', u.full_name, 'login', u.login, 'groupId', u.group_id
+      'id', u.id, 'role', u.role, 'fullName', u.full_name, 'login', u.login, 'groupId', u.group_id,
+      'canManageGroups', (u.role = 'teacher' AND u.can_manage_groups)
     ) ORDER BY u.role, u.full_name), '[]'::jsonb) INTO v_users FROM public.app_users u;
 
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
@@ -373,7 +447,9 @@ BEGIN
     ) ORDER BY u.full_name), '[]'::jsonb) INTO v_users
     FROM public.app_users u
     WHERE u.id = v_caller.id
-       OR (u.role = 'student' AND u.group_id IN (SELECT DISTINCT l.group_id FROM public.lessons l WHERE l.teacher_id = v_caller.id));
+       OR (u.role = 'student' AND u.group_id IN (SELECT DISTINCT l.group_id FROM public.lessons l WHERE l.teacher_id = v_caller.id))
+       -- Guruh boshqarish ruxsati bo'lsa, hech qaysi guruhda bo'lmagan talabalarni ham ko'radi (o'z guruhiga qo'shish uchun)
+       OR (v_caller.can_manage_groups AND u.role = 'student' AND u.group_id IS NULL);
 
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
       'id', l.id,
@@ -583,6 +659,153 @@ BEGIN
 END;
 $$;
 
+-- 6b. Ustozning guruhlarni boshqarish funksiyalari (faqat admin ruxsat bergan ustozlar uchun)
+-- Yangi guruh ochish: guruh + shu ustozning shu guruhdagi darsi birga yaratiladi
+CREATE OR REPLACE FUNCTION public.rpc_teacher_create_group(
+  p_token TEXT,
+  p_name TEXT,
+  p_description TEXT,
+  p_subject TEXT,
+  p_time TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_caller public.app_users;
+  v_group_id TEXT;
+  v_name TEXT;
+  v_time TEXT;
+BEGIN
+  v_caller := public._require_group_manager(p_token);
+  v_name := public._check_group_name(p_name, NULL);
+
+  IF length(trim(COALESCE(p_subject, ''))) = 0 THEN
+    RAISE EXCEPTION 'Fan nomi kiritilmagan' USING ERRCODE = '22023';
+  END IF;
+  v_time := public._validate_time(COALESCE(NULLIF(trim(p_time), ''), '14:00'));
+
+  v_group_id := 'grp_' || encode(gen_random_bytes(6), 'hex');
+  INSERT INTO public.groups (id, name, description)
+  VALUES (v_group_id, v_name, COALESCE(trim(p_description), ''));
+
+  INSERT INTO public.lessons (id, subject, group_id, teacher_id, default_time)
+  VALUES ('les_' || encode(gen_random_bytes(6), 'hex'), trim(p_subject), v_group_id, v_caller.id, v_time);
+
+  RETURN public.rpc_get_bootstrap(p_token);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.rpc_teacher_update_group(
+  p_token TEXT,
+  p_group_id TEXT,
+  p_name TEXT,
+  p_description TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_caller public.app_users;
+BEGIN
+  v_caller := public._require_group_manager(p_token);
+  IF NOT public._teacher_has_group(v_caller.id, p_group_id) THEN
+    RAISE EXCEPTION 'Bu guruh sizga biriktirilmagan' USING ERRCODE = '42501';
+  END IF;
+
+  UPDATE public.groups
+  SET name = public._check_group_name(p_name, p_group_id),
+      description = COALESCE(trim(p_description), '')
+  WHERE id = p_group_id;
+
+  RETURN public.rpc_get_bootstrap(p_token);
+END;
+$$;
+
+-- Ustoz o'z guruhiga yangi talaba qo'shadi (talaba birinchi kirishda parolini almashtiradi)
+CREATE OR REPLACE FUNCTION public.rpc_teacher_add_student(
+  p_token TEXT,
+  p_group_id TEXT,
+  p_full_name TEXT,
+  p_login TEXT,
+  p_password TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_caller public.app_users;
+  v_login TEXT;
+BEGIN
+  v_caller := public._require_group_manager(p_token);
+  IF NOT public._teacher_has_group(v_caller.id, p_group_id) THEN
+    RAISE EXCEPTION 'Bu guruh sizga biriktirilmagan' USING ERRCODE = '42501';
+  END IF;
+  IF length(trim(COALESCE(p_full_name, ''))) = 0 THEN
+    RAISE EXCEPTION 'F.I.Sh. kiritilmagan' USING ERRCODE = '22023';
+  END IF;
+  v_login := public._check_login(p_login, NULL);
+  PERFORM public._validate_password(p_password);
+
+  INSERT INTO public.app_users (id, role, full_name, login, password_hash, group_id, must_change_password)
+  VALUES (
+    'usr_' || encode(gen_random_bytes(6), 'hex'),
+    'student',
+    trim(p_full_name),
+    v_login,
+    crypt(p_password, gen_salt('bf')),
+    p_group_id,
+    TRUE
+  );
+
+  RETURN public.rpc_get_bootstrap(p_token);
+END;
+$$;
+
+-- Talabani o'z guruhiga qo'shish, o'z guruhlari orasida ko'chirish yoki guruhdan chiqarish (p_group_id = NULL).
+-- Talaba o'chirilmaydi, davomat tarixi saqlanadi.
+CREATE OR REPLACE FUNCTION public.rpc_teacher_set_student_group(
+  p_token TEXT,
+  p_student_id TEXT,
+  p_group_id TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_caller public.app_users;
+  v_student public.app_users;
+BEGIN
+  v_caller := public._require_group_manager(p_token);
+
+  SELECT * INTO v_student FROM public.app_users WHERE id = p_student_id AND role = 'student';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Talaba topilmadi' USING ERRCODE = '22023';
+  END IF;
+
+  -- Ustoz faqat guruhsiz yoki o'z guruhidagi talabani boshqara oladi
+  IF v_student.group_id IS NOT NULL AND NOT public._teacher_has_group(v_caller.id, v_student.group_id) THEN
+    RAISE EXCEPTION 'Bu talaba boshqa ustozning guruhida' USING ERRCODE = '42501';
+  END IF;
+
+  IF NULLIF(p_group_id, '') IS NOT NULL AND NOT public._teacher_has_group(v_caller.id, p_group_id) THEN
+    RAISE EXCEPTION 'Bu guruh sizga biriktirilmagan' USING ERRCODE = '42501';
+  END IF;
+
+  UPDATE public.app_users SET group_id = NULLIF(p_group_id, '') WHERE id = p_student_id;
+
+  RETURN public.rpc_get_bootstrap(p_token);
+END;
+$$;
+
 -- 7. Admin RPC funksiyalari
 CREATE OR REPLACE FUNCTION public.rpc_admin_create_user(
   p_token TEXT,
@@ -680,7 +903,8 @@ CREATE OR REPLACE FUNCTION public.rpc_admin_update_user(
   p_user_id TEXT,
   p_full_name TEXT,
   p_login TEXT,
-  p_group_id TEXT
+  p_group_id TEXT,
+  p_can_manage_groups BOOLEAN
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -718,7 +942,8 @@ BEGIN
   UPDATE public.app_users
   SET full_name = trim(p_full_name),
       login = trim(p_login),
-      group_id = CASE WHEN role = 'student' THEN p_group_id ELSE NULL END
+      group_id = CASE WHEN role = 'student' THEN p_group_id ELSE NULL END,
+      can_manage_groups = CASE WHEN role = 'teacher' THEN COALESCE(p_can_manage_groups, can_manage_groups) ELSE FALSE END
   WHERE id = p_user_id;
   -- Yangilangan ma'lumotlarni darhol qaytarish (sayt qayta so'rov yubormaydi)
   RETURN public.rpc_get_bootstrap(p_token);
@@ -784,6 +1009,35 @@ BEGIN
   INSERT INTO public.groups (id, name, description)
   VALUES (v_id, trim(p_name), COALESCE(trim(p_description), ''));
   -- Yangilangan ma'lumotlarni darhol qaytarish (sayt qayta so'rov yubormaydi)
+  RETURN public.rpc_get_bootstrap(p_token);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.rpc_admin_update_group(
+  p_token TEXT,
+  p_group_id TEXT,
+  p_name TEXT,
+  p_description TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_caller public.app_users;
+BEGIN
+  v_caller := public._require_role(p_token, 'admin');
+
+  UPDATE public.groups
+  SET name = public._check_group_name(p_name, p_group_id),
+      description = COALESCE(trim(p_description), '')
+  WHERE id = p_group_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Guruh topilmadi' USING ERRCODE = '22023';
+  END IF;
+
   RETURN public.rpc_get_bootstrap(p_token);
 END;
 $$;
@@ -959,6 +1213,10 @@ REVOKE EXECUTE ON FUNCTION public._require_role(TEXT, TEXT) FROM PUBLIC, anon, a
 REVOKE EXECUTE ON FUNCTION public._validate_time(TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public._validate_password(TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public._user_json(public.app_users) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public._require_group_manager(TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public._teacher_has_group(TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public._check_login(TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public._check_group_name(TEXT, TEXT) FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION public.rpc_login(TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_logout(TEXT) TO anon, authenticated;
@@ -969,7 +1227,12 @@ GRANT EXECUTE ON FUNCTION public.rpc_teacher_set_day_time(TEXT, TEXT, DATE, TEXT
 GRANT EXECUTE ON FUNCTION public.rpc_teacher_save_attendance(TEXT, TEXT, DATE, TEXT, JSONB) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_admin_create_user(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_admin_change_password(TEXT, TEXT, TEXT) TO anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.rpc_admin_update_user(TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rpc_admin_update_user(TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rpc_admin_update_group(TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rpc_teacher_create_group(TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rpc_teacher_update_group(TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rpc_teacher_add_student(TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rpc_teacher_set_student_group(TEXT, TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_admin_delete_user(TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_admin_create_group(TEXT, TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_admin_delete_group(TEXT, TEXT) TO anon, authenticated;

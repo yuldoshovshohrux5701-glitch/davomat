@@ -551,6 +551,55 @@
     };
   }
 
+  // Dars boshlangandan keyin shuncha vaqt "Dars boshlandi" deb ko'rsatiladi, keyin ertangi darsga sanaladi
+  const LESSON_LIVE_MS = 60 * 60 * 1000;
+
+  function formatDuration(ms) {
+    const totalMin = Math.max(1, Math.ceil(ms / 60000));
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    if (h === 0) return `${m} daqiqa`;
+    return m === 0 ? `${h} soat` : `${h} soat ${m} daqiqa`;
+  }
+
+  // Darsgacha qancha vaqt qolganini hisoblaydi: { text, state: "upcoming" | "live" | "tomorrow" }
+  function getLessonCountdown(lesson) {
+    const now = Date.now();
+    const today = getTodayISO();
+    const startOf = (dateStr) => {
+      const time = getEffectiveTime(lesson, dateStr).time;
+      const [h, m] = String(time).split(":").map(Number);
+      const d = parseISODate(dateStr);
+      d.setHours(h || 0, m || 0, 0, 0);
+      return { ms: d.getTime(), time };
+    };
+    const t = startOf(today);
+    if (now < t.ms) {
+      return { text: `Darsgacha ${formatDuration(t.ms - now)} qoldi`, state: "upcoming" };
+    }
+    if (now - t.ms < LESSON_LIVE_MS) {
+      return { text: `Dars boshlandi (soat ${t.time})`, state: "live" };
+    }
+    const tm = startOf(addDays(today, 1));
+    return { text: `Bugungi dars o'tdi. Ertangi darsgacha ${formatDuration(tm.ms - now)} (soat ${tm.time})`, state: "tomorrow" };
+  }
+
+  function renderCountdown(lesson) {
+    const cd = getLessonCountdown(lesson);
+    return `<div class="countdown" data-countdown="${escapeHtml(lesson.id)}" data-state="${cd.state}">${escapeHtml(cd.text)}</div>`;
+  }
+
+  // Sahifani qayta chizmasdan sanagichlarni yangilaydi
+  function tickCountdowns() {
+    document.querySelectorAll("[data-countdown]").forEach((el) => {
+      const lesson = db.lessons.find((l) => l.id === el.dataset.countdown);
+      if (!lesson) return;
+      const cd = getLessonCountdown(lesson);
+      el.textContent = cd.text;
+      el.dataset.state = cd.state;
+    });
+  }
+
   function getAttendanceKey(lessonId, dateStr) {
     return `${lessonId}__${dateStr}`;
   }
@@ -787,6 +836,7 @@
           <div class="today-hero-sub">
             ${escapeHtml(primaryToday.lesson.subject)} • Ustoz: ${escapeHtml(getUserName(primaryToday.lesson.teacherId))} • Guruh: ${escapeHtml(getGroupName(student.groupId))}
           </div>
+          ${renderCountdown(primaryToday.lesson)}
         </div>
         ${todayItems.length > 1 ? `
           <div class="today-lessons-pills">
@@ -794,6 +844,7 @@
               <div class="today-lesson-chip">
                 <strong>Soat ${escapeHtml(item.time)}</strong>
                 <span>${escapeHtml(item.lesson.subject)}</span>
+                ${renderCountdown(item.lesson)}
               </div>
             `).join("")}
           </div>
@@ -1019,7 +1070,9 @@
     if (lessons.length === 0) {
       return `
         <div class="card">
-          <div class="empty-state">Sizga hali birorta guruh va dars biriktirilmagan. Admin bilan bog'laning.</div>
+          <div class="empty-state">${teacher.canManageGroups
+            ? `Sizda hali guruh yo'q. Chap menyudagi "Guruhlarim" bo'limida yangi guruh oching.`
+            : "Sizga hali birorta guruh va dars biriktirilmagan. Admin bilan bog'laning."}</div>
         </div>
       `;
     }
@@ -1051,6 +1104,7 @@
                 </div>
                 <div style="font-weight:700; font-size:15px;">${escapeHtml(l.subject)}</div>
                 <div class="day-card-time">Soat ${escapeHtml(eff.time)}</div>
+                ${renderCountdown(l)}
                 <div class="muted" style="font-size:12.5px;">
                   ${studentsCount} nafar talaba • ${eff.isCustom ? "Bugun maxsus soat" : "Odatiy soat"}
                 </div>
@@ -1348,9 +1402,127 @@
     `;
   }
 
+  function getTeacherGroupIds(teacherId) {
+    return [...new Set(getTeacherLessons(teacherId).map((l) => l.groupId))];
+  }
+
+  function renderTeacherGroups(teacher) {
+    const groupIds = getTeacherGroupIds(teacher.id);
+    const groups = groupIds
+      .map((id) => db.groups.find((g) => g.id === id))
+      .filter(Boolean)
+      .sort((a, b) => a.name.localeCompare(b.name, "uz"));
+    const ungrouped = db.users
+      .filter((u) => u.role === "student" && !u.groupId)
+      .sort((a, b) => a.fullName.localeCompare(b.fullName, "uz"));
+
+    return `
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Yangi guruh ochish</div>
+            <div class="card-subtitle">Guruh ochilganda siz unga shu fan bo'yicha avtomatik biriktirilasiz. Dars soatini keyin "Bugungi darslar" bo'limida o'zgartirasiz.</div>
+          </div>
+        </div>
+        <form id="teacher-create-group-form" class="form-grid" style="grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); align-items:end;">
+          <div class="field">
+            <label for="tcg-name">Guruh nomi</label>
+            <input id="tcg-name" class="input" type="text" placeholder="Masalan: Ingliz-2" required />
+          </div>
+          <div class="field">
+            <label for="tcg-desc">Izoh</label>
+            <input id="tcg-desc" class="input" type="text" placeholder="Ixtiyoriy" />
+          </div>
+          <div class="field">
+            <label for="tcg-subject">Fan nomi</label>
+            <input id="tcg-subject" class="input" type="text" placeholder="Masalan: Ingliz tili" required />
+          </div>
+          <div class="field">
+            <label for="tcg-time">Dars soati</label>
+            <input id="tcg-time" class="input" type="time" value="14:00" required />
+          </div>
+          <button type="submit" class="btn btn-primary">Guruh ochish</button>
+        </form>
+      </div>
+
+      ${groups.length === 0 ? `
+        <div class="card"><div class="empty-state">Sizda hali guruh yo'q. Yuqorida yangi guruh oching.</div></div>
+      ` : groups.map((g) => {
+        const students = getStudentsByGroup(g.id);
+        const otherGroups = groups.filter((x) => x.id !== g.id);
+        return `
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">${escapeHtml(g.name)} <span class="badge badge-neutral" style="margin-left:6px;">${students.length} nafar talaba</span></div>
+                <div class="card-subtitle">${escapeHtml(g.description || "Izoh yo'q")}</div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" data-teacher-edit-group="${escapeHtml(g.id)}">Nomini tahrirlash</button>
+            </div>
+
+            <div class="table-wrap" style="margin-bottom:16px;">
+              <table>
+                <thead>
+                  <tr><th>F.I.Sh.</th><th>Login</th><th>Amallar</th></tr>
+                </thead>
+                <tbody>
+                  ${students.length === 0 ? `
+                    <tr><td colspan="3" class="muted">Guruhda hali talaba yo'q.</td></tr>
+                  ` : students.map((s) => `
+                    <tr>
+                      <td><strong>${escapeHtml(s.fullName)}</strong></td>
+                      <td class="mono">${escapeHtml(s.login)}</td>
+                      <td>
+                        <div class="flex-gap">
+                          ${otherGroups.length ? `
+                            <select class="select" data-move-student-select="${escapeHtml(s.id)}" style="height:32px; width:auto;">
+                              <option value="">Boshqa guruhga o'tkazish...</option>
+                              ${otherGroups.map((og) => `<option value="${escapeHtml(og.id)}">${escapeHtml(og.name)}</option>`).join("")}
+                            </select>
+                          ` : ""}
+                          <button type="button" class="btn btn-danger btn-sm" data-remove-student="${escapeHtml(s.id)}">Guruhdan chiqarish</button>
+                        </div>
+                      </td>
+                    </tr>
+                  `).join("")}
+                </tbody>
+              </table>
+            </div>
+
+            <form class="form-grid" data-add-student-form="${escapeHtml(g.id)}" style="grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); align-items:end;">
+              <div class="field">
+                <label>Yangi talaba F.I.Sh.</label>
+                <input class="input" type="text" name="fullName" placeholder="Masalan: Aliyev Vali" required />
+              </div>
+              <div class="field">
+                <label>Login</label>
+                <input class="input" type="text" name="login" placeholder="Masalan: vali.aliyev" required />
+              </div>
+              <div class="field">
+                <label>Vaqtinchalik parol (kamida ${MIN_PASSWORD_LENGTH} belgi)</label>
+                <input class="input" type="text" name="password" required minlength="${MIN_PASSWORD_LENGTH}" />
+              </div>
+              <button type="submit" class="btn btn-primary">Talaba qo'shish</button>
+            </form>
+
+            ${ungrouped.length ? `
+              <form class="flex-gap" data-attach-student-form="${escapeHtml(g.id)}" style="margin-top:12px;">
+                <select class="select" name="studentId" style="width:auto; min-width:220px;">
+                  ${ungrouped.map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.fullName)} (${escapeHtml(s.login)})</option>`).join("")}
+                </select>
+                <button type="submit" class="btn btn-secondary btn-sm">Guruhsiz talabani shu guruhga qo'shish</button>
+              </form>
+            ` : ""}
+          </div>
+        `;
+      }).join("")}
+    `;
+  }
+
   function renderTeacherDashboard(teacher) {
     if (ui.teacherTab === "attendance") return renderTeacherAttendance(teacher);
     if (ui.teacherTab === "report") return renderTeacherReport(teacher);
+    if (ui.teacherTab === "groups" && teacher.canManageGroups) return renderTeacherGroups(teacher);
     return renderTeacherTodayAndSchedule(teacher);
   }
 
@@ -1380,7 +1552,11 @@
             ${ROLE_LABELS[u.role]}
           </span>
         </td>
-        <td>${u.role === "student" ? escapeHtml(getGroupName(u.groupId)) : "—"}</td>
+        <td>${u.role === "student"
+          ? (u.groupId ? escapeHtml(getGroupName(u.groupId)) : `<span class="badge badge-warning">Guruhsiz</span>`)
+          : u.role === "teacher"
+            ? (escapeHtml([...new Set(getTeacherLessons(u.id).map((l) => getGroupName(l.groupId)))].join(", ")) || "—")
+            : "—"}</td>
         <td class="mono">${escapeHtml(u.login)}</td>
         <td class="mono muted">${IS_SUPABASE ? "••••••" : escapeHtml(u.password)}</td>
         <td>
@@ -1564,7 +1740,10 @@
                     <td>${stCount}</td>
                     <td>${lesCount}</td>
                     <td>
-                      <button type="button" class="btn btn-danger btn-sm" data-delete-group="${escapeHtml(g.id)}">O'chirish</button>
+                      <div class="flex-gap">
+                        <button type="button" class="btn btn-secondary btn-sm" data-edit-group="${escapeHtml(g.id)}">Tahrirlash</button>
+                        <button type="button" class="btn btn-danger btn-sm" data-delete-group="${escapeHtml(g.id)}">O'chirish</button>
+                      </div>
                     </td>
                   </tr>
                 `;
@@ -1657,7 +1836,8 @@
   }
 
   // ==================== SHELL ====================
-  function getNavItems(role) {
+  function getNavItems(user) {
+    const role = user.role;
     if (role === "student") {
       return [
         { id: "schedule", label: "Jadval", tabKey: "studentTab" },
@@ -1669,7 +1849,8 @@
       return [
         { id: "today", label: "Bugungi darslar", tabKey: "teacherTab" },
         { id: "attendance", label: "Davomat belgilash", tabKey: "teacherTab" },
-        { id: "report", label: "Guruh hisobi", tabKey: "teacherTab" }
+        { id: "report", label: "Guruh hisobi", tabKey: "teacherTab" },
+        ...(user.canManageGroups ? [{ id: "groups", label: "Guruhlarim", tabKey: "teacherTab" }] : [])
       ];
     }
     return [
@@ -1679,7 +1860,7 @@
   }
 
   function renderAppShell(user) {
-    const navItems = getNavItems(user.role);
+    const navItems = getNavItems(user);
     const activeTabId = user.role === "student" ? ui.studentTab : user.role === "teacher" ? ui.teacherTab : ui.adminTab;
     const activeNav = navItems.find((n) => n.id === activeTabId) || navItems[0];
 
@@ -1864,6 +2045,72 @@
     });
   }
 
+  // Supabase rejimida serverga yozadi; demo rejimida applyLocal() mahalliy bazani o'zgartiradi
+  // (applyLocal xato matnini qaytarsa, amal bekor qilinadi).
+  async function mutate(fnName, params, successMsg, applyLocal) {
+    if (IS_SUPABASE) return runRemoteMutation(fnName, params, successMsg);
+    const err = applyLocal();
+    if (err) {
+      showToast(err, "error");
+      return false;
+    }
+    saveDb(db);
+    if (successMsg) showToast(successMsg);
+    render();
+    return true;
+  }
+
+  function isGroupNameTaken(name, excludeId) {
+    return db.groups.some((g) => g.id !== excludeId && g.name.toLowerCase() === name.toLowerCase());
+  }
+
+  // Guruh nomi va izohini tahrirlash (admin: rpc_admin_update_group, ustoz: rpc_teacher_update_group)
+  function openGroupEditModal(group, fnName) {
+    openModal(
+      "Guruhni tahrirlash",
+      `
+        <form id="modal-group-form" class="form-grid">
+          <div class="field">
+            <label for="edit-group-name">Guruh nomi</label>
+            <input id="edit-group-name" class="input" type="text" value="${escapeHtml(group.name)}" required />
+          </div>
+          <div class="field">
+            <label for="edit-group-desc">Yo'nalish / izoh</label>
+            <input id="edit-group-desc" class="input" type="text" value="${escapeHtml(group.description || "")}" />
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-secondary" data-modal-cancel>Bekor qilish</button>
+            <button type="submit" class="btn btn-primary">Saqlash</button>
+          </div>
+        </form>
+      `
+    );
+    document.querySelector("[data-modal-cancel]").addEventListener("click", closeModal);
+    document.getElementById("modal-group-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const name = document.getElementById("edit-group-name").value.trim();
+      const description = document.getElementById("edit-group-desc").value.trim();
+      if (!name) return;
+      if (isGroupNameTaken(name, group.id)) {
+        showToast("Bunday nomli guruh allaqachon mavjud.", "error");
+        return;
+      }
+      closeModal();
+      await mutate(
+        fnName,
+        { p_group_id: group.id, p_name: name, p_description: description },
+        `"${name}" guruhi yangilandi.`,
+        () => {
+          const g = db.groups.find((x) => x.id === group.id);
+          if (!g) return "Guruh topilmadi.";
+          g.name = name;
+          g.description = description;
+          return null;
+        }
+      );
+    });
+  }
+
   async function logout() {
     if (IS_SUPABASE && sessionToken) {
       const oldToken = sessionToken;
@@ -2045,7 +2292,119 @@
     }
   }
 
+  function bindTeacherGroupEvents(teacher) {
+    const createForm = document.getElementById("teacher-create-group-form");
+    if (createForm) {
+      createForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const name = document.getElementById("tcg-name").value.trim();
+        const description = document.getElementById("tcg-desc").value.trim();
+        const subject = document.getElementById("tcg-subject").value.trim();
+        const time = document.getElementById("tcg-time").value || "14:00";
+        if (!name || !subject) return;
+        if (isGroupNameTaken(name, null)) {
+          showToast("Bunday nomli guruh allaqachon mavjud.", "error");
+          return;
+        }
+        await mutate(
+          "rpc_teacher_create_group",
+          { p_name: name, p_description: description, p_subject: subject, p_time: time },
+          `"${name}" guruhi ochildi.`,
+          () => {
+            const gid = uid("grp");
+            db.groups.push({ id: gid, name, description });
+            db.lessons.push({ id: uid("les"), subject, groupId: gid, teacherId: teacher.id, defaultTime: time, timeOverrides: {} });
+            return null;
+          }
+        );
+      });
+    }
+
+    document.querySelectorAll("[data-teacher-edit-group]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const group = db.groups.find((g) => g.id === btn.dataset.teacherEditGroup);
+        if (group) openGroupEditModal(group, "rpc_teacher_update_group");
+      });
+    });
+
+    const setStudentGroup = (student, groupId, msg) => mutate(
+      "rpc_teacher_set_student_group",
+      { p_student_id: student.id, p_group_id: groupId },
+      msg,
+      () => {
+        student.groupId = groupId;
+        return null;
+      }
+    );
+
+    document.querySelectorAll("[data-remove-student]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const student = db.users.find((u) => u.id === btn.dataset.removeStudent);
+        if (!student) return;
+        if (!window.confirm(`${student.fullName} guruhdan chiqarilsinmi?\n\nTalaba o'chirilmaydi va davomat tarixi saqlanadi. Keyin uni istalgan guruhga qayta qo'shish mumkin.`)) return;
+        await setStudentGroup(student, null, `${student.fullName} guruhdan chiqarildi.`);
+      });
+    });
+
+    document.querySelectorAll("[data-move-student-select]").forEach((sel) => {
+      sel.addEventListener("change", async () => {
+        const groupId = sel.value;
+        if (!groupId) return;
+        const student = db.users.find((u) => u.id === sel.dataset.moveStudentSelect);
+        if (!student) return;
+        if (!window.confirm(`${student.fullName} "${getGroupName(groupId)}" guruhiga o'tkazilsinmi?`)) {
+          sel.value = "";
+          return;
+        }
+        await setStudentGroup(student, groupId, `${student.fullName} "${getGroupName(groupId)}" guruhiga o'tkazildi.`);
+      });
+    });
+
+    document.querySelectorAll("[data-attach-student-form]").forEach((form) => {
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const groupId = form.dataset.attachStudentForm;
+        const student = db.users.find((u) => u.id === form.elements.studentId.value);
+        if (!student) return;
+        await setStudentGroup(student, groupId, `${student.fullName} "${getGroupName(groupId)}" guruhiga qo'shildi.`);
+      });
+    });
+
+    document.querySelectorAll("[data-add-student-form]").forEach((form) => {
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const groupId = form.dataset.addStudentForm;
+        const fullName = form.elements.fullName.value.trim();
+        const login = form.elements.login.value.trim();
+        const password = form.elements.password.value;
+        if (!fullName || !login || !password) return;
+        if (!/^[A-Za-z0-9._-]{3,40}$/.test(login)) {
+          showToast("Login 3–40 ta lotin harf, raqam, nuqta yoki chiziqchadan iborat bo'lsin (bo'sh joysiz).", "error");
+          return;
+        }
+        if (password.length < MIN_PASSWORD_LENGTH) {
+          showToast(`Parol kamida ${MIN_PASSWORD_LENGTH} ta belgidan iborat bo'lishi kerak.`, "error");
+          return;
+        }
+        if (db.users.some((u) => u.login.toLowerCase() === login.toLowerCase())) {
+          showToast("Bu login band. Boshqa login tanlang.", "error");
+          return;
+        }
+        await mutate(
+          "rpc_teacher_add_student",
+          { p_group_id: groupId, p_full_name: fullName, p_login: login, p_password: password },
+          `${fullName} guruhga qo'shildi. Login: ${login}`,
+          () => {
+            db.users.push({ id: uid("usr"), role: "student", fullName, login, password, groupId });
+            return null;
+          }
+        );
+      });
+    });
+  }
+
   function bindTeacherEvents(teacher) {
+    bindTeacherGroupEvents(teacher);
     // Go to attendance from Today's cards
     document.querySelectorAll("[data-go-attendance]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -2336,6 +2695,8 @@
         const target = db.users.find((u) => u.id === btn.dataset.editUser);
         if (!target) return;
         const isStudent = target.role === "student";
+        const isTeacher = target.role === "teacher";
+        const teacherLessons = isTeacher ? getTeacherLessons(target.id) : [];
         openModal(
           "Foydalanuvchini tahrirlash",
           `
@@ -2358,19 +2719,82 @@
                 </div>
                 <div class="muted" style="font-size:13px;">Boshqa guruhga o'tkazilsa, eski davomat yozuvlari bazada saqlanib qoladi. Talaba yangi guruhdagi darslarini ko'radi.</div>
               ` : ""}
+              ${isTeacher ? `
+                <label style="display:flex; gap:10px; align-items:flex-start; cursor:pointer;">
+                  <input id="edit-user-can-manage" type="checkbox" style="margin-top:3px; width:18px; height:18px;" ${target.canManageGroups ? "checked" : ""} />
+                  <span>
+                    <strong>Guruhlarni boshqarish ruxsati</strong><br />
+                    <span class="muted" style="font-size:12.5px;">Ustoz yangi guruh ocha oladi, o'z guruhlari nomini o'zgartiradi, talaba qo'shadi va guruhdan chiqaradi.</span>
+                  </span>
+                </label>
+              ` : ""}
               <div class="modal-actions">
                 <button type="button" class="btn btn-secondary" data-modal-cancel>Bekor qilish</button>
                 <button type="submit" class="btn btn-primary">Saqlash</button>
               </div>
             </form>
+            ${isTeacher ? `
+              <div style="border-top:1px solid var(--border); margin-top:18px; padding-top:16px;">
+                <div style="font-weight:700; margin-bottom:8px;">Biriktirilgan guruhlar</div>
+                ${teacherLessons.length ? `
+                  <ul style="margin:0 0 12px 18px; padding:0;">
+                    ${teacherLessons.map((l) => `<li><strong>${escapeHtml(getGroupName(l.groupId))}</strong> — ${escapeHtml(l.subject)} (soat ${escapeHtml(l.defaultTime)})</li>`).join("")}
+                  </ul>
+                ` : `<div class="muted" style="margin-bottom:12px;">Hali hech qaysi guruhga biriktirilmagan.</div>`}
+                ${db.groups.length ? `
+                  <form id="modal-attach-group-form" class="form-grid">
+                    <div class="field">
+                      <label for="attach-group">Guruhga biriktirish</label>
+                      <select id="attach-group" class="select">
+                        ${db.groups.map((g) => `<option value="${escapeHtml(g.id)}">${escapeHtml(g.name)}</option>`).join("")}
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="attach-subject">Fan nomi</label>
+                      <input id="attach-subject" class="input" type="text" placeholder="Masalan: Ingliz tili" required />
+                    </div>
+                    <div class="field">
+                      <label for="attach-time">Odatiy soat (keyin ustoz o'zi o'zgartira oladi)</label>
+                      <input id="attach-time" class="input" type="time" value="14:00" required />
+                    </div>
+                    <button type="submit" class="btn btn-secondary">Guruhga biriktirish</button>
+                  </form>
+                ` : `<div class="muted">Avval "Guruhlar va jadval" bo'limida guruh yarating.</div>`}
+              </div>
+            ` : ""}
           `
         );
         document.querySelector("[data-modal-cancel]").addEventListener("click", closeModal);
+        const attachForm = document.getElementById("modal-attach-group-form");
+        if (attachForm) {
+          attachForm.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const groupId = document.getElementById("attach-group").value;
+            const subject = document.getElementById("attach-subject").value.trim();
+            const time = document.getElementById("attach-time").value || "14:00";
+            if (!groupId || !subject) return;
+            const msg = `${target.fullName} "${getGroupName(groupId)}" guruhiga biriktirildi.`;
+            closeModal();
+            if (IS_SUPABASE) {
+              await runRemoteMutation(
+                "rpc_admin_create_lesson",
+                { p_subject: subject, p_group_id: groupId, p_teacher_id: target.id, p_default_time: time },
+                msg
+              );
+              return;
+            }
+            db.lessons.push({ id: uid("les"), subject, groupId, teacherId: target.id, defaultTime: time, timeOverrides: {} });
+            saveDb(db);
+            showToast(msg);
+            render();
+          });
+        }
         document.getElementById("modal-edit-user-form").addEventListener("submit", async (e) => {
           e.preventDefault();
           const fullName = document.getElementById("edit-user-name").value.trim();
           const login = document.getElementById("edit-user-login").value.trim();
           const groupId = isStudent ? document.getElementById("edit-user-group").value : null;
+          const canManage = isTeacher ? document.getElementById("edit-user-can-manage").checked : false;
 
           if (!fullName || !login) return;
           if (!/^[A-Za-z0-9._-]{3,40}$/.test(login)) {
@@ -2390,7 +2814,7 @@
             closeModal();
             await runRemoteMutation(
               "rpc_admin_update_user",
-              { p_user_id: target.id, p_full_name: fullName, p_login: login, p_group_id: groupId },
+              { p_user_id: target.id, p_full_name: fullName, p_login: login, p_group_id: groupId, p_can_manage_groups: canManage },
               `${fullName} ma'lumotlari yangilandi.`
             );
             return;
@@ -2398,6 +2822,7 @@
           target.fullName = fullName;
           target.login = login;
           if (isStudent) target.groupId = groupId;
+          if (isTeacher) target.canManageGroups = canManage;
           saveDb(db);
           closeModal();
           showToast(`${fullName} ma'lumotlari yangilandi.`);
@@ -2533,6 +2958,13 @@
         render();
       });
     }
+
+    document.querySelectorAll("[data-edit-group]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const group = db.groups.find((g) => g.id === btn.dataset.editGroup);
+        if (group) openGroupEditModal(group, "rpc_admin_update_group");
+      });
+    });
 
     document.querySelectorAll("[data-delete-group]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -2716,6 +3148,26 @@
       }
     });
   }
+
+  // Sanagichlar har 20 soniyada yangilanadi (sahifa qayta chizilmaydi)
+  setInterval(tickCountdowns, 20 * 1000);
+
+  // Talaba sahifasi ustoz o'zgartirgan dars vaqtini ko'rishi uchun fonda yangilanib turadi.
+  // Faqat talabalar uchun: ustoz va admin formalari yozilayotganda o'chib ketmasligi kerak.
+  function autoRefreshStudent() {
+    const user = getCurrentUser();
+    if (!IS_SUPABASE || !user || user.role !== "student") return;
+    if (document.hidden || isMutating || isBootstrapping) return;
+    if (document.getElementById("modal-root")?.children.length) return;
+    refreshFromSupabase({ silent: true });
+  }
+  setInterval(autoRefreshStudent, 2 * 60 * 1000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      tickCountdowns();
+      autoRefreshStudent();
+    }
+  });
 
   if (IS_SUPABASE && sessionToken) {
     refreshFromSupabase();
