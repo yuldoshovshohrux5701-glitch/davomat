@@ -12,6 +12,59 @@
   const SHOW_DEMO_HINTS = APP_CFG.SHOW_DEMO_HINTS !== false;
   const MIN_PASSWORD_LENGTH = 6;
 
+  // Soat maydonlari: brauzer tilidan qat'i nazar doim 24 soatlik (AM/PM yo'q), masalan 14:00
+  const TIME24_PATTERN = "([01][0-9]|2[0-3]):[0-5][0-9]";
+  const TIME24_ATTRS = `type="text" inputmode="numeric" maxlength="5" autocomplete="off" placeholder="14:00" pattern="${TIME24_PATTERN}" title="24 soatlik formatda kiriting, masalan 09:30 yoki 18:00" data-time24`;
+
+  // "930" -> "09:30", "9" -> "09:00", "1830" -> "18:30", "12:3" -> "12:30". Noto'g'ri bo'lsa o'zgarishsiz qaytaradi.
+  function normalizeTime24(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    let h, m;
+    const parts = s.split(/[:.\s]/).filter(Boolean);
+    if (parts.length >= 2) {
+      h = parts[0];
+      m = parts[1];
+    } else {
+      const d = s.replace(/\D/g, "");
+      if (d.length <= 2) { h = d; m = "0"; }
+      else if (d.length === 3) { h = d.slice(0, 1); m = d.slice(1); }
+      else { h = d.slice(0, 2); m = d.slice(2, 4); }
+    }
+    // Daqiqa bitta raqam bo'lsa, oxiri yozilmay qolgan deb hisoblaymiz: "12:3" -> "12:30"
+    if (String(m).length === 1) m = `${m}0`;
+    const hn = Number(h);
+    const mn = Number(m);
+    if (!Number.isInteger(hn) || !Number.isInteger(mn) || hn < 0 || hn > 23 || mn < 0 || mn > 59) return s;
+    return `${pad2(hn)}:${pad2(mn)}`;
+  }
+
+  // Yozish paytida faqat raqam va ":" qoldiriladi, 2 ta raqamdan keyin ":" avtomatik qo'yiladi
+  document.addEventListener("input", (e) => {
+    const el = e.target;
+    if (!el.matches || !el.matches("[data-time24]")) return;
+    let v = el.value.replace(/[^\d:]/g, "");
+    if (/^\d{4}$/.test(v)) {
+      v = `${v.slice(0, 2)}:${v.slice(2)}`;
+    } else if (/^\d{3}$/.test(v)) {
+      // "123" -> "12:3" (12:30 yozilmoqda), "930" -> "9:30"
+      v = Number(v.slice(0, 2)) <= 23 ? `${v.slice(0, 2)}:${v.slice(2)}` : `${v.slice(0, 1)}:${v.slice(1)}`;
+    }
+    if (v !== el.value) el.value = v.slice(0, 5);
+  });
+  // Enter bosilganda forma yuborilishidan oldin qiymat to'liq ko'rinishga keltiriladi
+  document.addEventListener("keydown", (e) => {
+    const el = e.target;
+    if (e.key !== "Enter" || !el.matches || !el.matches("[data-time24]")) return;
+    el.value = normalizeTime24(el.value);
+  });
+  // Maydondan chiqqanda to'liq ko'rinishga keltiriladi: "9" -> "09:00"
+  document.addEventListener("focusout", (e) => {
+    const el = e.target;
+    if (!el.matches || !el.matches("[data-time24]")) return;
+    el.value = normalizeTime24(el.value);
+  });
+
   const UZ_MONTHS = [
     "Yanvar", "Fevral", "Mart", "Aprel", "May", "Iyun",
     "Iyul", "Avgust", "Sentyabr", "Oktyabr", "Noyabr", "Dekabr"
@@ -1147,7 +1200,7 @@
             <div style="font-size:12px;">Alohida soat kiritilmagan barcha kunlarda shu vaqt ko'rinadi.</div>
           </div>
           <div class="flex-gap">
-            <input id="teacher-default-time-input" class="input" type="time" value="${escapeHtml(activeLesson.defaultTime)}" required style="width:130px;" />
+            <input id="teacher-default-time-input" class="input" ${TIME24_ATTRS} value="${escapeHtml(activeLesson.defaultTime)}" required style="width:130px;" />
             <button type="submit" class="btn btn-primary btn-sm">Odatiy soatni saqlash</button>
           </div>
         </form>
@@ -1183,7 +1236,7 @@
                     </td>
                     <td>
                       <div class="flex-gap">
-                        <input type="time" class="input" value="${escapeHtml(eff.time)}" data-day-time-input="${escapeHtml(dateStr)}" style="width:125px; height:32px;" />
+                        <input ${TIME24_ATTRS} class="input" value="${escapeHtml(eff.time)}" data-day-time-input="${escapeHtml(dateStr)}" style="width:125px; height:32px;" />
                         <button type="button" class="btn btn-secondary btn-sm" data-save-day-time="${escapeHtml(dateStr)}">Saqlash</button>
                         ${eff.isCustom ? `
                           <button type="button" class="btn btn-danger btn-sm" data-clear-day-time="${escapeHtml(dateStr)}">Odatiyga qaytarish</button>
@@ -1256,7 +1309,7 @@
             </div>
             <div class="field">
               <label for="att-time-input">Dars boshlanish soati</label>
-              <input id="att-time-input" class="input" type="time" value="${escapeHtml(ui.teacherDraftTime)}" />
+              <input id="att-time-input" class="input" ${TIME24_ATTRS} value="${escapeHtml(ui.teacherDraftTime)}" />
             </div>
           </div>
 
@@ -1439,7 +1492,7 @@
           </div>
           <div class="field">
             <label for="tcg-time">Dars soati</label>
-            <input id="tcg-time" class="input" type="time" value="14:00" required />
+            <input id="tcg-time" class="input" ${TIME24_ATTRS} value="14:00" required />
           </div>
           <button type="submit" class="btn btn-primary">Guruh ochish</button>
         </form>
@@ -1780,7 +1833,7 @@
           </div>
           <div class="field">
             <label for="new-lesson-time">Odatiy soat</label>
-            <input id="new-lesson-time" class="input" type="time" value="14:00" required />
+            <input id="new-lesson-time" class="input" ${TIME24_ATTRS} value="14:00" required />
           </div>
           <div>
             <button type="submit" class="btn btn-primary" style="width:100%;">Dars qo'shish</button>
@@ -2755,7 +2808,7 @@
                     </div>
                     <div class="field">
                       <label for="attach-time">Odatiy soat (keyin ustoz o'zi o'zgartira oladi)</label>
-                      <input id="attach-time" class="input" type="time" value="14:00" required />
+                      <input id="attach-time" class="input" ${TIME24_ATTRS} value="14:00" required />
                     </div>
                     <button type="submit" class="btn btn-secondary">Guruhga biriktirish</button>
                   </form>
@@ -3048,7 +3101,7 @@
               </div>
               <div class="field">
                 <label for="modal-lesson-default">Odatiy boshlanish soati</label>
-                <input id="modal-lesson-default" class="input" type="time" value="${escapeHtml(lesson.defaultTime)}" required />
+                <input id="modal-lesson-default" class="input" ${TIME24_ATTRS} value="${escapeHtml(lesson.defaultTime)}" required />
               </div>
               <div class="field">
                 <label for="modal-lesson-date">Alohida kun (ixtiyoriy)</label>
@@ -3056,7 +3109,7 @@
               </div>
               <div class="field">
                 <label for="modal-lesson-custom-time">Shu kun uchun soat (ixtiyoriy)</label>
-                <input id="modal-lesson-custom-time" class="input" type="time" />
+                <input id="modal-lesson-custom-time" class="input" ${TIME24_ATTRS} />
               </div>
               <div class="modal-actions">
                 <button type="button" class="btn btn-secondary" data-modal-cancel>Bekor qilish</button>
