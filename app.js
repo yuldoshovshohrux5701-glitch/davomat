@@ -420,24 +420,40 @@
   let isBootstrapping = Boolean(IS_SUPABASE && sessionToken);
   let isMutating = false;
 
-  async function refreshFromSupabase() {
+  function applyBootstrap(data) {
+    remoteCurrentUser = data.currentUser || null;
+    db = {
+      settings: data.settings || { absenceThresholdPercent: 20 },
+      groups: Array.isArray(data.groups) ? data.groups : [],
+      users: Array.isArray(data.users) ? data.users : [],
+      lessons: Array.isArray(data.lessons) ? data.lessons : [],
+      attendance: data.attendance && typeof data.attendance === "object" ? data.attendance : {}
+    };
+  }
+
+  // Sahifa tepasida ingichka yuklanish chizig'i (ekranni yopmaydi)
+  function setBusy(on) {
+    document.body.classList.toggle("is-busy", Boolean(on));
+  }
+
+  // silent: true — sahifa joyida qoladi, faqat tepada chiziq ko'rinadi.
+  // silent: false — faqat birinchi yuklashda butun ekranli "yuklanmoqda" oynasi.
+  async function refreshFromSupabase({ silent = false } = {}) {
     if (!IS_SUPABASE || !sessionToken) return;
-    isBootstrapping = true;
-    render();
+    if (silent) {
+      setBusy(true);
+    } else {
+      isBootstrapping = true;
+      render();
+    }
     try {
       const data = await callRpc("rpc_get_bootstrap", { p_token: sessionToken });
-      remoteCurrentUser = data.currentUser || null;
-      db = {
-        settings: data.settings || { absenceThresholdPercent: 20 },
-        groups: Array.isArray(data.groups) ? data.groups : [],
-        users: Array.isArray(data.users) ? data.users : [],
-        lessons: Array.isArray(data.lessons) ? data.lessons : [],
-        attendance: data.attendance && typeof data.attendance === "object" ? data.attendance : {}
-      };
+      applyBootstrap(data);
     } catch (err) {
       showToast(err.message || "Ma'lumotlarni yuklashda xatolik.", "error");
     } finally {
       isBootstrapping = false;
+      setBusy(false);
       render();
     }
   }
@@ -445,16 +461,24 @@
   async function runRemoteMutation(fnName, params, successMsg) {
     if (isMutating) return false;
     isMutating = true;
+    setBusy(true);
     try {
-      await callRpc(fnName, { p_token: sessionToken, ...params });
+      const data = await callRpc(fnName, { p_token: sessionToken, ...params });
+      // Server yangi ma'lumotlarni javob bilan birga qaytaradi — qayta so'rov shart emas
+      if (data && typeof data === "object" && data.currentUser) {
+        applyBootstrap(data);
+        render();
+      } else {
+        await refreshFromSupabase({ silent: true });
+      }
       if (successMsg) showToast(successMsg);
-      await refreshFromSupabase();
       return true;
     } catch (err) {
       showToast(err.message || "Amalni bajarib bo'lmadi.", "error");
       return false;
     } finally {
       isMutating = false;
+      setBusy(false);
     }
   }
 
@@ -1806,7 +1830,7 @@
       const ok = await submitOwnPassword(user);
       if (ok) {
         showToast("Parol muvaffaqiyatli o'rnatildi.");
-        await refreshFromSupabase();
+        await refreshFromSupabase({ silent: true });
         return;
       }
       submitBtn.disabled = false;
@@ -1835,7 +1859,7 @@
       if (!ok) return;
       closeModal();
       showToast("Parol muvaffaqiyatli almashtirildi.");
-      if (IS_SUPABASE) await refreshFromSupabase();
+      if (IS_SUPABASE) await refreshFromSupabase({ silent: true });
       else render();
     });
   }
@@ -1978,7 +2002,7 @@
     const refreshBtn = document.getElementById("refresh-data-btn");
     if (refreshBtn) {
       refreshBtn.addEventListener("click", () => {
-        refreshFromSupabase();
+        refreshFromSupabase({ silent: true });
       });
     }
 

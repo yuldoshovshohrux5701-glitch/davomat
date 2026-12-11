@@ -200,6 +200,22 @@ AS $$
   );
 $$;
 
+-- Saqlash funksiyalari endi JSONB (yangilangan ma'lumot) qaytaradi. Qaytaradigan turini
+-- o'zgartirish uchun eski versiyalarni o'chirib qayta yaratamiz (ruxsatlar pastda qayta beriladi).
+DROP FUNCTION IF EXISTS public.rpc_teacher_set_default_time(TEXT, TEXT, TEXT);
+DROP FUNCTION IF EXISTS public.rpc_teacher_set_day_time(TEXT, TEXT, DATE, TEXT);
+DROP FUNCTION IF EXISTS public.rpc_teacher_save_attendance(TEXT, TEXT, DATE, TEXT, JSONB);
+DROP FUNCTION IF EXISTS public.rpc_admin_create_user(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT);
+DROP FUNCTION IF EXISTS public.rpc_admin_update_user(TEXT, TEXT, TEXT, TEXT, TEXT);
+DROP FUNCTION IF EXISTS public.rpc_admin_change_password(TEXT, TEXT, TEXT);
+DROP FUNCTION IF EXISTS public.rpc_admin_delete_user(TEXT, TEXT);
+DROP FUNCTION IF EXISTS public.rpc_admin_create_group(TEXT, TEXT, TEXT);
+DROP FUNCTION IF EXISTS public.rpc_admin_delete_group(TEXT, TEXT);
+DROP FUNCTION IF EXISTS public.rpc_admin_update_threshold(TEXT, INTEGER);
+DROP FUNCTION IF EXISTS public.rpc_admin_create_lesson(TEXT, TEXT, TEXT, TEXT, TEXT);
+DROP FUNCTION IF EXISTS public.rpc_admin_update_lesson(TEXT, TEXT, TEXT, TEXT, DATE, TEXT);
+DROP FUNCTION IF EXISTS public.rpc_admin_delete_lesson(TEXT, TEXT);
+
 -- 4. Kirish / Chiqish / O'z parolini almashtirish
 -- Xato holatda exception emas, {error: ...} qaytariladi — aks holda urinish yozuvi ham bekor bo'lib ketadi.
 CREATE OR REPLACE FUNCTION public.rpc_login(p_login TEXT, p_password TEXT)
@@ -446,7 +462,7 @@ CREATE OR REPLACE FUNCTION public.rpc_teacher_set_default_time(
   p_lesson_id TEXT,
   p_time TEXT
 )
-RETURNS VOID
+RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, extensions
@@ -463,6 +479,8 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Dars topilmadi yoki sizga tegishli emas' USING ERRCODE = '42501';
   END IF;
+  -- Yangilangan ma'lumotlarni darhol qaytarish (sayt qayta so'rov yubormaydi)
+  RETURN public.rpc_get_bootstrap(p_token);
 END;
 $$;
 
@@ -472,7 +490,7 @@ CREATE OR REPLACE FUNCTION public.rpc_teacher_set_day_time(
   p_date DATE,
   p_time TEXT
 )
-RETURNS VOID
+RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, extensions
@@ -497,6 +515,8 @@ BEGIN
     VALUES (p_lesson_id, p_date, public._validate_time(p_time))
     ON CONFLICT (lesson_id, att_date) DO UPDATE SET lesson_time = EXCLUDED.lesson_time;
   END IF;
+  -- Yangilangan ma'lumotlarni darhol qaytarish (sayt qayta so'rov yubormaydi)
+  RETURN public.rpc_get_bootstrap(p_token);
 END;
 $$;
 
@@ -507,7 +527,7 @@ CREATE OR REPLACE FUNCTION public.rpc_teacher_save_attendance(
   p_time TEXT,
   p_records JSONB
 )
-RETURNS VOID
+RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, extensions
@@ -558,6 +578,8 @@ BEGIN
   JOIN public.app_users u ON u.id = r.key AND u.role = 'student' AND u.group_id = v_lesson.group_id
   WHERE r.value IN ('Keldi', 'Kelmadi', 'Sababli')
   ON CONFLICT (session_id, student_id) DO UPDATE SET status = EXCLUDED.status;
+  -- Yangilangan ma'lumotlarni darhol qaytarish (sayt qayta so'rov yubormaydi)
+  RETURN public.rpc_get_bootstrap(p_token);
 END;
 $$;
 
@@ -570,7 +592,7 @@ CREATE OR REPLACE FUNCTION public.rpc_admin_create_user(
   p_password TEXT,
   p_group_id TEXT
 )
-RETURNS VOID
+RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, extensions
@@ -611,6 +633,8 @@ BEGIN
     CASE WHEN p_role = 'student' THEN p_group_id ELSE NULL END,
     TRUE
   );
+  -- Yangilangan ma'lumotlarni darhol qaytarish (sayt qayta so'rov yubormaydi)
+  RETURN public.rpc_get_bootstrap(p_token);
 END;
 $$;
 
@@ -619,7 +643,7 @@ CREATE OR REPLACE FUNCTION public.rpc_admin_change_password(
   p_user_id TEXT,
   p_new_password TEXT
 )
-RETURNS VOID
+RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, extensions
@@ -644,6 +668,8 @@ BEGIN
   DELETE FROM public.app_sessions WHERE user_id = p_user_id AND token <> p_token;
   DELETE FROM public.login_attempts
   WHERE login = (SELECT lower(login) FROM public.app_users WHERE id = p_user_id);
+  -- Yangilangan ma'lumotlarni darhol qaytarish (sayt qayta so'rov yubormaydi)
+  RETURN public.rpc_get_bootstrap(p_token);
 END;
 $$;
 
@@ -656,7 +682,7 @@ CREATE OR REPLACE FUNCTION public.rpc_admin_update_user(
   p_login TEXT,
   p_group_id TEXT
 )
-RETURNS VOID
+RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, extensions
@@ -694,6 +720,8 @@ BEGIN
       login = trim(p_login),
       group_id = CASE WHEN role = 'student' THEN p_group_id ELSE NULL END
   WHERE id = p_user_id;
+  -- Yangilangan ma'lumotlarni darhol qaytarish (sayt qayta so'rov yubormaydi)
+  RETURN public.rpc_get_bootstrap(p_token);
 END;
 $$;
 
@@ -701,7 +729,7 @@ CREATE OR REPLACE FUNCTION public.rpc_admin_delete_user(
   p_token TEXT,
   p_user_id TEXT
 )
-RETURNS VOID
+RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, extensions
@@ -723,6 +751,8 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Foydalanuvchi topilmadi' USING ERRCODE = '22023';
   END IF;
+  -- Yangilangan ma'lumotlarni darhol qaytarish (sayt qayta so'rov yubormaydi)
+  RETURN public.rpc_get_bootstrap(p_token);
 END;
 $$;
 
@@ -731,7 +761,7 @@ CREATE OR REPLACE FUNCTION public.rpc_admin_create_group(
   p_name TEXT,
   p_description TEXT
 )
-RETURNS VOID
+RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, extensions
@@ -753,6 +783,8 @@ BEGIN
   v_id := 'grp_' || encode(gen_random_bytes(6), 'hex');
   INSERT INTO public.groups (id, name, description)
   VALUES (v_id, trim(p_name), COALESCE(trim(p_description), ''));
+  -- Yangilangan ma'lumotlarni darhol qaytarish (sayt qayta so'rov yubormaydi)
+  RETURN public.rpc_get_bootstrap(p_token);
 END;
 $$;
 
@@ -760,7 +792,7 @@ CREATE OR REPLACE FUNCTION public.rpc_admin_delete_group(
   p_token TEXT,
   p_group_id TEXT
 )
-RETURNS VOID
+RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, extensions
@@ -776,6 +808,8 @@ BEGIN
   END IF;
 
   DELETE FROM public.groups WHERE id = p_group_id;
+  -- Yangilangan ma'lumotlarni darhol qaytarish (sayt qayta so'rov yubormaydi)
+  RETURN public.rpc_get_bootstrap(p_token);
 END;
 $$;
 
@@ -783,7 +817,7 @@ CREATE OR REPLACE FUNCTION public.rpc_admin_update_threshold(
   p_token TEXT,
   p_threshold INTEGER
 )
-RETURNS VOID
+RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, extensions
@@ -800,6 +834,8 @@ BEGIN
   INSERT INTO public.app_settings (id, absence_threshold_percent)
   VALUES (1, p_threshold)
   ON CONFLICT (id) DO UPDATE SET absence_threshold_percent = EXCLUDED.absence_threshold_percent;
+  -- Yangilangan ma'lumotlarni darhol qaytarish (sayt qayta so'rov yubormaydi)
+  RETURN public.rpc_get_bootstrap(p_token);
 END;
 $$;
 
@@ -810,7 +846,7 @@ CREATE OR REPLACE FUNCTION public.rpc_admin_create_lesson(
   p_teacher_id TEXT,
   p_default_time TEXT
 )
-RETURNS VOID
+RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, extensions
@@ -840,6 +876,8 @@ BEGIN
     p_teacher_id,
     public._validate_time(COALESCE(NULLIF(trim(p_default_time), ''), '14:00'))
   );
+  -- Yangilangan ma'lumotlarni darhol qaytarish (sayt qayta so'rov yubormaydi)
+  RETURN public.rpc_get_bootstrap(p_token);
 END;
 $$;
 
@@ -851,7 +889,7 @@ CREATE OR REPLACE FUNCTION public.rpc_admin_update_lesson(
   p_custom_date DATE,
   p_custom_time TEXT
 )
-RETURNS VOID
+RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, extensions
@@ -890,6 +928,8 @@ BEGIN
     VALUES (p_lesson_id, p_custom_date, public._validate_time(p_custom_time))
     ON CONFLICT (lesson_id, att_date) DO UPDATE SET lesson_time = EXCLUDED.lesson_time;
   END IF;
+  -- Yangilangan ma'lumotlarni darhol qaytarish (sayt qayta so'rov yubormaydi)
+  RETURN public.rpc_get_bootstrap(p_token);
 END;
 $$;
 
@@ -897,7 +937,7 @@ CREATE OR REPLACE FUNCTION public.rpc_admin_delete_lesson(
   p_token TEXT,
   p_lesson_id TEXT
 )
-RETURNS VOID
+RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, extensions
@@ -907,6 +947,8 @@ DECLARE
 BEGIN
   v_caller := public._require_role(p_token, 'admin');
   DELETE FROM public.lessons WHERE id = p_lesson_id;
+  -- Yangilangan ma'lumotlarni darhol qaytarish (sayt qayta so'rov yubormaydi)
+  RETURN public.rpc_get_bootstrap(p_token);
 END;
 $$;
 
