@@ -12,7 +12,6 @@ O'quv markazi va guruhlar uchun **Admin**, **Ustoz** va **Talaba** kabinetlariga
 
 ## Davomat va vazifa qoidalari
 - Davomat dars boshlanganidan keyin **40 daqiqagacha** belgilanadi, keyin yopiladi. Muddat serverda tekshiriladi: `_attendance_deadline` (schema.sql) va `ATTENDANCE_WINDOW_MIN` (app.js) bir xil bo'lishi kerak.
-- Talaba dars boshlangach "Keldim"ni bosadi yoki "Kira olmayman" deb sababini yozadi. Bu faqat so'rov: davomat ustoz saqlaganda yoziladi.
 - Saqlangan davomat faqat shu muddat ichida "Tuzatish" orqali o'zgaradi. Yopilganini faqat admin "Davomatni tuzatish" bo'limida o'zgartira oladi.
 - Har bir darsning turi bor: ma'ruza yoki seminar. Davomat va oylik hisob ular bo'yicha alohida.
 - Ustoz guruhga vazifa beradi va har bir talabani "Topshirdi" yoki "Topshirmadi" deb belgilaydi. Talaba buni o'z kabinetida ko'radi.
