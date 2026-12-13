@@ -125,10 +125,6 @@ BEGIN
   IF v_user.must_change_password THEN
     RETURN jsonb_build_object('error', 'must_change');
   END IF;
-  IF v_user.role = 'admin' THEN
-    RETURN jsonb_build_object('error', 'Bot faqat ustoz va talabalar uchun. Admin saytdan foydalanadi.');
-  END IF;
-
   UPDATE public.bot_chats SET user_id = NULL WHERE user_id = v_user.id AND chat_id <> p_chat;
   INSERT INTO public.bot_chats (chat_id, user_id) VALUES (p_chat, v_user.id)
   ON CONFLICT (chat_id) DO UPDATE SET user_id = EXCLUDED.user_id, state = '{}'::jsonb, updated_at = NOW();
@@ -176,6 +172,7 @@ DECLARE
   v_date DATE := public._bot_today();
   v_time TEXT := public._validate_time(p_time);
 BEGIN
+  PERFORM set_config('app.bot_no_notify', '1', true);
   IF NOW() > public._attendance_deadline(v_date, v_time) THEN
     RAISE EXCEPTION 'Soat % dan 40 daqiqadan ko''p vaqt o''tgan. Keyinroq soatni yozing.', v_time USING ERRCODE = '22023';
   END IF;
@@ -502,23 +499,220 @@ BEGIN
 END;
 $$;
 
--- Ustoz o'z talabasiga javob yozadi
+-- Javob: ustoz o'z talabasiga, admin esa istalgan ustoz yoki talabaga yozadi
 CREATE OR REPLACE FUNCTION public.bot_reply_target(p_chat BIGINT, p_student_id TEXT)
 RETURNS JSONB
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public
 AS $$
 DECLARE
-  v_user public.app_users := public._bot_user(p_chat, 'teacher');
-  v_student public.app_users;
+  v_user public.app_users;
+  v_target public.app_users;
 BEGIN
-  SELECT * INTO v_student FROM public.app_users WHERE id = p_student_id AND role = 'student';
-  IF NOT FOUND OR NOT EXISTS (SELECT 1 FROM public.lessons l WHERE l.group_id = v_student.group_id AND l.teacher_id = v_user.id) THEN
+  SELECT u.* INTO v_user FROM public.bot_chats c JOIN public.app_users u ON u.id = c.user_id WHERE c.chat_id = p_chat;
+  IF NOT FOUND OR v_user.role NOT IN ('teacher', 'admin') THEN
+    RAISE EXCEPTION 'Javob yozish uchun ruxsat yo''q.' USING ERRCODE = '42501';
+  END IF;
+  SELECT * INTO v_target FROM public.app_users WHERE id = p_student_id AND role IN ('student', 'teacher');
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Foydalanuvchi topilmadi.' USING ERRCODE = '22023';
+  END IF;
+  IF v_user.role = 'teacher' AND NOT EXISTS (
+    SELECT 1 FROM public.lessons l WHERE l.group_id = v_target.group_id AND l.teacher_id = v_user.id
+  ) THEN
     RAISE EXCEPTION 'Bu talaba sizning guruhingizda emas.' USING ERRCODE = '42501';
   END IF;
   RETURN jsonb_build_object(
-    'teacher', v_user.full_name, 'name', v_student.full_name,
-    'chat', (SELECT chat_id FROM public.bot_chats WHERE user_id = v_student.id)
+    'from', CASE WHEN v_user.role = 'admin' THEN 'Admin' ELSE 'Ustoz ' || v_user.full_name END,
+    'role', v_user.role, 'name', v_target.full_name,
+    'chat', (SELECT chat_id FROM public.bot_chats WHERE user_id = v_target.id)
   );
+END;
+$$;
+
+-- Ustoz yoki talabaning adminga murojaati
+CREATE OR REPLACE FUNCTION public.bot_to_admin(p_chat BIGINT)
+RETURNS JSONB
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public
+AS $$
+DECLARE
+  v_user public.app_users;
+BEGIN
+  SELECT u.* INTO v_user FROM public.bot_chats c JOIN public.app_users u ON u.id = c.user_id WHERE c.chat_id = p_chat;
+  IF NOT FOUND OR v_user.role NOT IN ('teacher', 'student') THEN
+    RAISE EXCEPTION 'Avval /start bosib, botga kiring.' USING ERRCODE = '28000';
+  END IF;
+  RETURN jsonb_build_object(
+    'userId', v_user.id, 'name', v_user.full_name, 'role', v_user.role,
+    'group', (SELECT name FROM public.groups WHERE id = v_user.group_id),
+    'chats', (SELECT COALESCE(jsonb_agg(c.chat_id), '[]'::jsonb) FROM public.bot_chats c
+              JOIN public.app_users u ON u.id = c.user_id WHERE u.role = 'admin')
+  );
+END;
+$$;
+
+-- ===== Saytdagi o'zgarishlar haqida xabar =====
+-- Dars qo'shilsa yoki soati o'zgarsa, baza shu navbatga yozadi va bot serverini chaqiradi.
+CREATE EXTENSION IF NOT EXISTS pg_net;
+
+CREATE TABLE IF NOT EXISTS public.bot_outbox (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  lesson_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('new', 'changed', 'day', 'soon')),
+  att_date DATE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE public.bot_outbox ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.bot_outbox FROM anon, authenticated;
+
+CREATE OR REPLACE FUNCTION public._bot_queue(p_lesson_id TEXT, p_kind TEXT, p_date DATE)
+RETURNS VOID
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public
+AS $$
+BEGIN
+  INSERT INTO public.bot_outbox (lesson_id, kind, att_date) VALUES (p_lesson_id, p_kind, p_date);
+  PERFORM net.http_post(
+    url := 'https://ruhfvxadkzqefmqdpdqq.supabase.co/functions/v1/telegram-bot?notify=1',
+    body := '{}'::jsonb
+  );
+EXCEPTION WHEN OTHERS THEN
+  -- Xabar yuborilmasa ham saytdagi saqlash buzilmasin
+  RAISE WARNING 'bot xabari navbatga qo''yilmadi: %', SQLERRM;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public._bot_on_lesson()
+RETURNS TRIGGER
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public
+AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    PERFORM public._bot_queue(NEW.id, 'new', NULL);
+  ELSIF (NEW.default_time, NEW.weekly_schedule, NEW.once_date, NEW.teacher_id)
+        IS DISTINCT FROM (OLD.default_time, OLD.weekly_schedule, OLD.once_date, OLD.teacher_id) THEN
+    PERFORM public._bot_queue(NEW.id, 'changed', NULL);
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public._bot_on_day_time()
+RETURNS TRIGGER
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public
+AS $$
+DECLARE
+  v_lesson_id TEXT;
+  v_date DATE;
+BEGIN
+  IF current_setting('app.bot_no_notify', true) = '1' THEN
+    RETURN NULL;
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    v_lesson_id := OLD.lesson_id;
+    v_date := OLD.att_date;
+  ELSIF TG_OP = 'UPDATE' AND NEW.lesson_time = OLD.lesson_time THEN
+    RETURN NULL;
+  ELSE
+    v_lesson_id := NEW.lesson_id;
+    v_date := NEW.att_date;
+  END IF;
+  IF v_date >= public._bot_today() THEN
+    PERFORM public._bot_queue(v_lesson_id, 'day', v_date);
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS bot_lesson_notify ON public.lessons;
+CREATE TRIGGER bot_lesson_notify AFTER INSERT OR UPDATE ON public.lessons
+  FOR EACH ROW EXECUTE FUNCTION public._bot_on_lesson();
+DROP TRIGGER IF EXISTS bot_day_time_notify ON public.lesson_time_overrides;
+CREATE TRIGGER bot_day_time_notify AFTER INSERT OR UPDATE OR DELETE ON public.lesson_time_overrides
+  FOR EACH ROW EXECUTE FUNCTION public._bot_on_day_time();
+
+-- ===== Darsga 1 soat qolganda eslatma =====
+-- Har bir dars uchun bir marta (soati o'zgarsa, yangi soat bo'yicha yana eslatiladi).
+CREATE TABLE IF NOT EXISTS public.bot_reminders (
+  lesson_id TEXT NOT NULL,
+  att_date DATE NOT NULL,
+  lesson_time TEXT NOT NULL,
+  PRIMARY KEY (lesson_id, att_date, lesson_time)
+);
+ALTER TABLE public.bot_reminders ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.bot_reminders FROM anon, authenticated;
+
+CREATE OR REPLACE FUNCTION public._bot_remind()
+RETURNS VOID
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public
+AS $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    INSERT INTO public.bot_reminders (lesson_id, att_date, lesson_time)
+    SELECT x.id, x.d, x.t
+    FROM (
+      -- ertangi sana yarim tundan keyingi darslar uchun
+      SELECT l.id, d.d, public._attendance_time(l, d.d) AS t
+      FROM public.lessons l
+      CROSS JOIN (VALUES (public._bot_today()), (public._bot_today() + 1)) AS d(d)
+    ) x
+    WHERE x.t IS NOT NULL
+      AND public._bot_start(x.d, x.t) > NOW()
+      AND public._bot_start(x.d, x.t) <= NOW() + INTERVAL '60 minutes'
+    ON CONFLICT DO NOTHING
+    RETURNING lesson_id, att_date
+  LOOP
+    PERFORM public._bot_queue(r.lesson_id, 'soon', r.att_date);
+  END LOOP;
+  DELETE FROM public.bot_reminders WHERE att_date < public._bot_today() - 7;
+END;
+$$;
+
+CREATE EXTENSION IF NOT EXISTS pg_cron;
+SELECT cron.schedule('bot-remind', '* * * * *', 'SELECT public._bot_remind()');
+-- Cron tarixi cheksiz o'smasin
+SELECT cron.schedule('bot-remind-cleanup', '0 3 * * *',
+  $cron$DELETE FROM cron.job_run_details WHERE end_time < NOW() - INTERVAL '3 days'$cron$);
+
+-- Navbatdagi xabarlarni oladi (har biri bir marta). O'chirilgan darslarniki va 1 soatdan eskisi tashlab yuboriladi.
+CREATE OR REPLACE FUNCTION public.bot_take_outbox()
+RETURNS JSONB
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public
+AS $$
+DECLARE
+  v_result JSONB;
+BEGIN
+  WITH taken AS (
+    DELETE FROM public.bot_outbox WHERE id > 0 RETURNING *
+  ), fresh AS (
+    SELECT DISTINCT t.lesson_id, t.kind, t.att_date FROM taken t
+    WHERE t.created_at > NOW() - INTERVAL '1 hour'
+      -- Yangi dars haqida xabar ketayotgan bo'lsa, "o'zgardi" deb alohida yubormaymiz
+      AND NOT (t.kind = 'changed' AND EXISTS (SELECT 1 FROM taken n WHERE n.lesson_id = t.lesson_id AND n.kind = 'new'))
+  )
+  SELECT COALESCE(jsonb_agg(jsonb_build_object(
+    'kind', f.kind,
+    'title', public._bot_title(l),
+    'group', g.name,
+    'teacher', u.full_name,
+    'onceDate', to_char(l.once_date, 'YYYY-MM-DD'),
+    'weekly', l.weekly_schedule,
+    'defaultTime', l.default_time,
+    'date', to_char(f.att_date, 'YYYY-MM-DD'),
+    'time', CASE WHEN f.att_date IS NULL THEN NULL ELSE public._attendance_time(l, f.att_date) END,
+    'minutes', CASE WHEN f.kind = 'soon' THEN
+      CEIL(EXTRACT(EPOCH FROM public._bot_start(f.att_date, public._attendance_time(l, f.att_date)) - NOW()) / 60)::int END,
+    'chats', (SELECT COALESCE(jsonb_agg(c.chat_id), '[]'::jsonb) FROM public.bot_chats c
+              JOIN public.app_users s ON s.id = c.user_id
+              WHERE s.id = l.teacher_id OR (s.role = 'student' AND s.group_id = l.group_id))
+  )), '[]'::jsonb) INTO v_result
+  FROM fresh f
+  JOIN public.lessons l ON l.id = f.lesson_id
+  JOIN public.groups g ON g.id = l.group_id
+  JOIN public.app_users u ON u.id = l.teacher_id
+  -- Boshlanib bo'lgan yoki bekor qilingan darsga eslatma yubormaymiz
+  WHERE f.kind <> 'soon' OR public._bot_start(f.att_date, public._attendance_time(l, f.att_date)) > NOW();
+  RETURN v_result;
 END;
 $$;
 
@@ -528,9 +722,12 @@ DECLARE
   f REGPROCEDURE;
 BEGIN
   FOR f IN SELECT p.oid::regprocedure FROM pg_proc p
-           WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'bot\_%' OR p.proname LIKE '\_bot\_%') LOOP
+           WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'bot\_%' OR p.proname LIKE '\_bot\_%')
+             AND p.prorettype <> 'trigger'::regtype LOOP
     EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC, anon, authenticated', f);
     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', f);
   END LOOP;
+  REVOKE EXECUTE ON FUNCTION public._bot_on_lesson() FROM PUBLIC, anon, authenticated;
+  REVOKE EXECUTE ON FUNCTION public._bot_on_day_time() FROM PUBLIC, anon, authenticated;
 END;
 $$;

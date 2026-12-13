@@ -13,10 +13,11 @@ const MONTHS = ["yanvar", "fevral", "mart", "aprel", "may", "iyun", "iyul", "avg
 const TYPE_LABEL: Record<string, string> = { lecture: "Ma'ruza", seminar: "Seminar" };
 const STATUS_LABEL: Record<string, string> = { Keldi: "Keldi", Sababli: "Sababli", Kelmadi: "Sababsiz" };
 
-const BTN = { came: "Keldim", absent: "Kira olmayman", mine: "Hisobim", today: "Bugungi davomat", report: "Hisobot", time: "Dars soati", msg: "Xabar yuborish" };
+const BTN = { came: "Keldim", absent: "Kira olmayman", mine: "Hisobim", today: "Bugungi davomat", report: "Hisobot", time: "Dars soati", msg: "Xabar yuborish", admin: "Adminga murojaat" };
 const MENU: Record<string, unknown> = {
-  student: { keyboard: [[BTN.came, BTN.absent], [BTN.mine]], resize_keyboard: true },
-  teacher: { keyboard: [[BTN.today, BTN.time], [BTN.report, BTN.msg]], resize_keyboard: true },
+  student: { keyboard: [[BTN.came, BTN.absent], [BTN.mine, BTN.admin]], resize_keyboard: true },
+  teacher: { keyboard: [[BTN.today, BTN.time], [BTN.report, BTN.msg], [BTN.admin]], resize_keyboard: true },
+  admin: { remove_keyboard: true },
 };
 
 // deno-lint-ignore no-explicit-any
@@ -102,9 +103,12 @@ async function finishLogin(chat: number, login: string, password: string, messag
 }
 
 function helpText(role: string) {
+  if (role === "admin") {
+    return "Ustoz va talabalarning murojaatlari shu yerga keladi. Javob berish uchun xabar ostidagi <b>Javob yozish</b> ni bosing.\n\nDars va jadvalni saytda boshqarasiz.\n/chiqish — botdan chiqish";
+  }
   return role === "teacher"
-    ? "<b>Buyruqlar</b>\n/soat 15:30 — bugungi dars soatini talabalarga yuborish\n/davomat — bugungi ro'yxat va javob kutayotganlar\n/hisobot — guruh bo'yicha oylik hisob\n/xabar — talabalarga umumiy xabar\n/chiqish — botdan chiqish"
-    : "Darsga kirganda <b>Keldim</b> ni bosing. Kira olmasangiz, <b>Kira olmayman</b> ni bosib, sababini yozing.\nUstozga gapingiz bo'lsa, shunchaki yozib yuboring.\n\n/hisobim — shu oyda nechta dars qoldirganingiz\n/chiqish — botdan chiqish";
+    ? "<b>Buyruqlar</b>\n/soat 15:30 — bugungi dars soatini talabalarga yuborish\n/davomat — bugungi ro'yxat va javob kutayotganlar\n/hisobot — guruh bo'yicha oylik hisob\n/xabar — talabalarga umumiy xabar\n/admin — adminga murojaat\n/chiqish — botdan chiqish"
+    : "Darsga kirganda <b>Keldim</b> ni bosing. Kira olmasangiz, <b>Kira olmayman</b> ni bosib, sababini yozing.\nUstozga gapingiz bo'lsa, shunchaki yozib yuboring.\n\n/admin — adminga murojaat\n/hisobim — shu oyda nechta dars qoldirganingiz\n/chiqish — botdan chiqish";
 }
 
 // ==================== TALABA ====================
@@ -271,17 +275,70 @@ async function studentMessage(chat: number, text: string) {
   await send(chat, ok ? "Xabaringiz ustozga yuborildi." : "Ustoz hali botga ulanmagan, xabar yetib bormadi.", MENU.student);
 }
 
-async function askReply(chat: number, student: string) {
-  const r = await rpc("bot_reply_target", { p_chat: chat, p_student_id: student });
-  await rpc("bot_set_state", { p_chat: chat, p_state: { step: "reply", student } });
+async function askReply(chat: number, target: string) {
+  const r = await rpc("bot_reply_target", { p_chat: chat, p_student_id: target });
+  await rpc("bot_set_state", { p_chat: chat, p_state: { step: "reply", student: target } });
   await send(chat, `<b>${esc(r.name)}</b> uchun javobingizni yozing.\n\nBekor qilish: /bekor`);
 }
 
-async function sendReply(chat: number, student: string, text: string) {
-  const r = await rpc("bot_reply_target", { p_chat: chat, p_student_id: student });
+async function sendReply(chat: number, target: string, text: string) {
+  const r = await rpc("bot_reply_target", { p_chat: chat, p_student_id: target });
   await rpc("bot_set_state", { p_chat: chat, p_state: {} });
-  const ok = r.chat ? await deliver([r.chat], `<b>Ustoz ${esc(r.teacher)}:</b>\n${esc(text.slice(0, MAX_TEXT))}`) : 0;
-  await send(chat, ok ? `Javob ${esc(r.name)} ga yuborildi.` : "Javob yetib bormadi: talaba botga ulanmagan.", MENU.teacher);
+  const ok = r.chat ? await deliver([r.chat], `<b>${esc(r.from)}:</b>\n${esc(text.slice(0, MAX_TEXT))}`) : 0;
+  await send(chat, ok ? `Javob ${esc(r.name)} ga yuborildi.` : "Javob yetib bormadi: u botga ulanmagan.", MENU[r.role]);
+}
+
+// ==================== ADMINGA MUROJAAT ====================
+async function askAdmin(chat: number) {
+  await rpc("bot_set_state", { p_chat: chat, p_state: { step: "admin" } });
+  await send(chat, "Adminga murojaatingizni yozing.\n\nBekor qilish: /bekor");
+}
+
+async function sendAdmin(chat: number, text: string) {
+  const r = await rpc("bot_to_admin", { p_chat: chat });
+  await rpc("bot_set_state", { p_chat: chat, p_state: {} });
+  const who = r.role === "teacher" ? "ustoz" : `talaba, ${r.group ?? "guruhsiz"}`;
+  const ok = await deliver(r.chats, `📩 <b>Murojaat</b>\n${esc(r.name)} (${esc(who)}):\n${esc(text.slice(0, MAX_TEXT))}`, {
+    inline_keyboard: [[{ text: "Javob yozish", callback_data: `m:${r.userId}` }]],
+  });
+  await send(chat, ok ? "Murojaatingiz adminga yuborildi." : "Admin hali botga ulanmagan, murojaat yetib bormadi.", MENU[r.role]);
+}
+
+// ==================== SAYTDAGI O'ZGARISHLAR ====================
+const WEEKDAYS = ["yakshanba", "dushanba", "seshanba", "chorshanba", "payshanba", "juma", "shanba"];
+
+function formatDate(iso: string) {
+  const d = new Date(`${iso}T00:00:00Z`);
+  return `${d.getUTCDate()}-${MONTHS[d.getUTCMonth()]}, ${WEEKDAYS[d.getUTCDay()]}`;
+}
+
+function formatSchedule(l: Any) {
+  if (l.onceDate) return `Faqat ${formatDate(l.onceDate)}, soat ${l.defaultTime}`;
+  const days = [1, 2, 3, 4, 5, 6, 0].filter((d) => l.weekly?.[d]);
+  if (!days.length) return `Har kuni, soat ${l.defaultTime}`;
+  return days.map((d) => `${WEEKDAYS[d]} ${l.weekly[d]}`).join("\n");
+}
+
+async function notify() {
+  const items = await rpc("bot_take_outbox", {});
+  let sent = 0;
+  for (const n of items) {
+    const info = `📚 <b>${esc(n.title)}</b>\n👥 Guruh: ${esc(n.group)}\n👨‍🏫 Ustoz: ${esc(n.teacher)}`;
+    let text: string;
+    if (n.kind === "soon") {
+      const left = n.minutes >= 55 ? "1 soat" : `${n.minutes} daqiqa`;
+      text = `⏰ <b>Dars boshlanishiga ${left} qoldi!</b>\n\n${info}\n🕒 Soat ${esc(n.time)}\n\n🎒 Tayyorlanib oling. Omad! 🍀`;
+    } else if (n.kind === "day") {
+      text = n.time
+        ? `🔄 <b>Dars vaqti o'zgardi</b>\n\n${info}\n🗓 ${esc(formatDate(n.date))}\n🕒 Yangi vaqt: <b>${esc(n.time)}</b>`
+        : `❌ <b>Dars bo'lmaydi</b>\n\n${info}\n🗓 ${esc(formatDate(n.date))}`;
+    } else {
+      const head = n.kind === "new" ? "🆕 <b>Yangi dars qo'shildi</b>" : "🔄 <b>Dars jadvali o'zgardi</b>";
+      text = `${head}\n\n${info}\n🗓 ${esc(formatSchedule(n))}`;
+    }
+    sent += await deliver(n.chats, text);
+  }
+  return { ok: true, items: items.length, sent };
 }
 
 // ==================== XABARLAR ====================
@@ -315,7 +372,7 @@ async function onMessage(msg: Any) {
   const isMenu = Object.values(BTN).includes(text);
   // Buyruq emas, oddiy matn
   const isPlain = Boolean(text) && !text.startsWith("/") && !isMenu;
-  if (["reason", "broadcast", "reply"].includes(state.step)) {
+  if (["reason", "broadcast", "reply", "admin"].includes(state.step)) {
     if (!cmd && !isMenu) {
       if (!isPlain || (state.step === "reason" && text.length < 3)) {
         await send(chat, "Matn yozing. Bekor qilish: /bekor");
@@ -323,6 +380,7 @@ async function onMessage(msg: Any) {
       }
       if (state.step === "broadcast") return sendBroadcast(chat, state.group, text);
       if (state.step === "reply") return sendReply(chat, state.student, text);
+      if (state.step === "admin") return sendAdmin(chat, text);
       await submitRequest(chat, { p_lesson_id: state.lesson, p_date: state.date, p_kind: "absent", p_reason: text });
       return;
     }
@@ -333,12 +391,14 @@ async function onMessage(msg: Any) {
     }
   }
 
+  if (user.role !== "admin" && (text === BTN.admin || cmd === "admin")) return askAdmin(chat);
+
   if (user.role === "student") {
     if (text === BTN.came) return studentCame(chat, null, null);
     if (text === BTN.absent) return studentAbsent(chat, null, null);
     if (text === BTN.mine || cmd === "hisobim") return studentReport(chat);
     if (isPlain) return studentMessage(chat, text);
-  } else {
+  } else if (user.role === "teacher") {
     if (cmd === "soat") return teacherTime(chat, arg);
     if (text === BTN.time) return teacherTime(chat, "");
     if (text === BTN.today || cmd === "davomat") return teacherToday(chat);
@@ -421,6 +481,7 @@ async function setup() {
       { command: "davomat", description: "Ustoz: bugungi davomat" },
       { command: "hisobot", description: "Ustoz: guruhning oylik hisobi" },
       { command: "xabar", description: "Ustoz: talabalarga umumiy xabar" },
+      { command: "admin", description: "Adminga murojaat" },
       { command: "hisobim", description: "Talaba: shu oydagi hisobim" },
       { command: "chiqish", description: "Botdan chiqish" },
     ],
@@ -431,6 +492,8 @@ async function setup() {
 Deno.serve(async (req) => {
   if (!TOKEN) return Response.json({ ok: false, xato: "TELEGRAM_BOT_TOKEN topilmadi" }, { status: 500 });
   if (req.method === "GET") return Response.json(await setup());
+  // Baza chaqiradi. Maxfiy emas: faqat navbatdagi tayyor xabarlarni yuboradi, har birini bir marta.
+  if (new URL(req.url).searchParams.has("notify")) return Response.json(await notify());
   if (req.headers.get("X-Telegram-Bot-Api-Secret-Token") !== await webhookSecret()) return new Response("Forbidden", { status: 403 });
 
   const update: Any = await req.json().catch(() => ({}));
