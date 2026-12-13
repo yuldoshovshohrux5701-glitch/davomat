@@ -1111,7 +1111,7 @@
         ${renderThemeSwitch(true)}
         <section class="auth-hero">
           <div class="brand-mark">
-            <div class="brand-icon">H</div>
+            <div class="brand-icon"><img src="icon.svg" alt="" /></div>
             <div>
               <div class="brand-title">HEMIS Davomat</div>
               <div class="brand-sub">O'quv jarayoni va davomat monitoringi</div>
@@ -2607,7 +2607,7 @@
       <div class="shell">
         <aside class="sidebar ${ui.sidebarOpen ? "open" : ""}">
           <div class="sidebar-brand">
-            <div class="brand-icon">H</div>
+            <div class="brand-icon"><img src="icon.svg" alt="" /></div>
             <div>
               <div class="brand-title" style="font-size:16px;">HEMIS Davomat</div>
               <div class="brand-sub">${ROLE_LABELS[user.role]} kabineti</div>

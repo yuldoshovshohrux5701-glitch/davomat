@@ -392,6 +392,19 @@ async function onCallback(cb: Any) {
   }
 }
 
+// Botda hali rasm bo'lmasa, saytdagi logotipni profil rasmi qilib qo'yadi
+async function setPhoto(botId: number) {
+  const photos = await tg("getUserProfilePhotos", { user_id: botId, limit: 1 });
+  if (photos.ok && photos.result.total_count > 0) return "rasm allaqachon bor";
+  const image = await fetch(`${SITE_URL}bot-avatar.jpg`);
+  if (!image.ok) return "bot-avatar.jpg topilmadi";
+  const form = new FormData();
+  form.append("photo", JSON.stringify({ type: "static", photo: "attach://file" }));
+  form.append("file", await image.blob(), "bot-avatar.jpg");
+  const res = await (await fetch(`https://api.telegram.org/bot${TOKEN}/setMyProfilePhoto`, { method: "POST", body: form })).json();
+  return res.ok ? "rasm qo'yildi" : `rasm qo'yilmadi: ${res.description}`;
+}
+
 // Webhook va buyruqlar ro'yxatini o'rnatadi. Necha marta chaqirilsa ham natija bir xil.
 async function setup() {
   const me = await tg("getMe", {});
@@ -412,7 +425,7 @@ async function setup() {
       { command: "chiqish", description: "Botdan chiqish" },
     ],
   });
-  return { ok: hook.ok, bot: `@${me.result.username}` };
+  return { ok: hook.ok, bot: `@${me.result.username}`, rasm: await setPhoto(me.result.id) };
 }
 
 Deno.serve(async (req) => {
