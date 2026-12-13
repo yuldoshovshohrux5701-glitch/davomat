@@ -408,7 +408,8 @@
       users,
       lessons,
       attendance,
-      assignments: []
+      assignments: [],
+      requests: []
     };
   }
 
@@ -421,6 +422,7 @@
         if (parsed && parsed.users && parsed.groups && parsed.lessons && parsed.attendance) {
           if (!parsed.settings) parsed.settings = { absenceThresholdPercent: 20 };
           if (!Array.isArray(parsed.assignments)) parsed.assignments = [];
+          if (!Array.isArray(parsed.requests)) parsed.requests = [];
           return parsed;
         }
       }
@@ -508,13 +510,14 @@
 
   // ==================== STATE ====================
   let db = IS_SUPABASE
-    ? { settings: { absenceThresholdPercent: 20 }, groups: [], users: [], lessons: [], attendance: {}, assignments: [] }
+    ? { settings: { absenceThresholdPercent: 20 }, groups: [], users: [], lessons: [], attendance: {}, assignments: [], requests: [] }
     : loadDb();
   let currentUserId = IS_SUPABASE ? null : loadSessionUserId();
   let sessionToken = IS_SUPABASE ? loadToken() : null;
   let remoteCurrentUser = null;
   let isBootstrapping = Boolean(IS_SUPABASE && sessionToken);
   let isMutating = false;
+  let mutationCount = 0;
 
   function applyBootstrap(data) {
     remoteCurrentUser = data.currentUser || null;
@@ -524,7 +527,8 @@
       users: Array.isArray(data.users) ? data.users : [],
       lessons: Array.isArray(data.lessons) ? data.lessons : [],
       attendance: data.attendance && typeof data.attendance === "object" ? data.attendance : {},
-      assignments: Array.isArray(data.assignments) ? data.assignments : []
+      assignments: Array.isArray(data.assignments) ? data.assignments : [],
+      requests: Array.isArray(data.requests) ? data.requests : []
     };
   }
 
@@ -543,9 +547,11 @@
       isBootstrapping = true;
       render();
     }
+    const startedAt = mutationCount;
     try {
       const data = await callRpc("rpc_get_bootstrap", { p_token: sessionToken });
-      applyBootstrap(data);
+      // Shu orada biror narsa saqlangan bo'lsa, bu javob eskirgan: uni qo'llamaymiz
+      if (startedAt === mutationCount) applyBootstrap(data);
     } catch (err) {
       showToast(err.message || "Ma'lumotlarni yuklashda xatolik.", "error");
     } finally {
@@ -558,6 +564,7 @@
   async function runRemoteMutation(fnName, params, successMsg) {
     if (isMutating) return false;
     isMutating = true;
+    mutationCount += 1;
     setBusy(true);
     try {
       const data = await callRpc(fnName, { p_token: sessionToken, ...params });
@@ -592,6 +599,7 @@
     teacherAttendanceLessonId: "",
     teacherAttendanceDate: getTodayISO(),
     teacherDraftRecords: {},
+    teacherAutoMarks: {},
     teacherDraftKey: "",
     teacherAttendanceEditing: false,
     teacherLessonType: "",
@@ -971,6 +979,10 @@
       el.textContent = cd.text;
       el.dataset.state = cd.state;
     });
+    // Talabada "Keldim" tugmasi dars boshlanganda ochiladi va muddat tugaganda yopiladi
+    const checkin = document.querySelector("[data-checkin]");
+    const me = getCurrentUser();
+    if (checkin && me && !isMutating && checkin.dataset.checkin !== checkinSignature(me)) render();
     // Davomat sahifasi ochiq turganda vaqt tugasa, o'zi yopiladi
     const attCard = document.querySelector('[data-attendance-open="true"]');
     if (attCard && !isMutating) {
@@ -1003,6 +1015,86 @@
   function formatClock(ms) {
     const d = new Date(ms + 5 * 3600000);
     return `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`;
+  }
+
+  // ==================== TALABA BELGISI ("Keldim" / "Kira olmayman") ====================
+  function getRequest(lessonId, dateStr, studentId) {
+    return db.requests.find((r) => r.lessonId === lessonId && r.date === dateStr && r.studentId === studentId) || null;
+  }
+
+  // Ustoz va admin ro'yxatida talaba ismi ostidagi izoh
+  function renderRequestNote(req) {
+    if (!req) return "";
+    const at = formatClock(Date.parse(req.createdAt));
+    return req.kind === "came"
+      ? `<div class="req-note">"Keldim" deb belgiladi, ${at}</div>`
+      : `<div class="req-note req-absent">Kira olmaydi, ${at}: ${escapeHtml(req.reason)}</div>`;
+  }
+
+  // Talabaning bugungi dars bo'yicha holati: done | early | open | closed
+  function getCheckinState(student, lesson, dateStr) {
+    const entry = db.attendance[getAttendanceKey(lesson.id, dateStr)];
+    const status = entry && entry.records ? entry.records[student.id] : "";
+    if (status) return { state: "done", status };
+    const win = getAttendanceWindow(lesson, dateStr);
+    if (!win.open) return { state: "closed" };
+    return { state: Date.now() < lessonStartMs(dateStr, win.time) ? "early" : "open", win };
+  }
+
+  function checkinSignature(student) {
+    const today = getTodayISO();
+    return getStudentLessons(student)
+      .filter((l) => getEffectiveTime(l, today).hasLesson)
+      .map((l) => `${l.id}:${getCheckinState(student, l, today).state}`)
+      .join(",");
+  }
+
+  function renderStudentCheckin(student, todayItems) {
+    if (!todayItems.length) return "";
+    const today = getTodayISO();
+    return `
+      <div class="card" data-checkin="${escapeHtml(checkinSignature(student))}">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Bugungi davomat</div>
+            <div class="card-subtitle">Darsga kirgan bo'lsangiz "Keldim"ni bosing. Kira olmasangiz, sababini yozing. Yakuniy davomatni ustoz tasdiqlaydi.</div>
+          </div>
+        </div>
+        <div class="checkin-list">
+          ${todayItems.map(({ lesson, time }) => {
+            const c = getCheckinState(student, lesson, today);
+            const req = getRequest(lesson.id, today, student.id);
+            const reqText = req ? (req.kind === "came" ? `"Keldim" deb belgiladingiz.` : `"Kira olmayman" deb yubordingiz: ${escapeHtml(req.reason)}.`) : "";
+            let text = "";
+            if (c.state === "done") {
+              const opt = STATUS_OPTIONS.find((o) => o.value === c.status) || STATUS_OPTIONS[0];
+              text = `Davomatingiz tasdiqlandi: <span class="badge ${opt.badgeClass}">${c.status === "Kelmadi" ? "Kelmadi (sababsiz)" : opt.label}</span>`;
+            } else if (c.state === "closed") {
+              text = `${reqText} Davomat vaqti tugagan${req ? ", ustoz hali tasdiqlamagan" : ""}.`;
+            } else if (req) {
+              text = `${reqText} Ustoz tasdiqlashi kutilmoqda.`;
+            } else {
+              text = c.state === "early" ? `"Keldim" tugmasi dars boshlanganda, soat ${c.win.time} da ochiladi.` : `Soat ${formatClock(c.win.deadlineMs)} gacha belgilang.`;
+            }
+            const active = c.state === "open" || c.state === "early";
+            return `
+              <div class="checkin-row">
+                <div>
+                  <strong>${escapeHtml(lessonTitle(lesson))}, soat ${escapeHtml(time)}</strong>
+                  <div class="muted">${text}</div>
+                </div>
+                ${active ? `
+                  <div class="flex-gap">
+                    ${c.state === "open" && !(req && req.kind === "came") ? `<button type="button" class="btn btn-primary" data-checkin-came="${escapeHtml(lesson.id)}">Keldim</button>` : ""}
+                    <button type="button" class="btn btn-secondary" data-checkin-absent="${escapeHtml(lesson.id)}">${req && req.kind === "absent" ? "Sababni o'zgartirish" : "Kira olmayman"}</button>
+                  </div>
+                ` : ""}
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </div>
+    `;
   }
 
   // lessonIds: hisobga olinadigan darslar ro'yxati
@@ -1280,6 +1372,8 @@
           </div>
         ` : ""}
       </div>
+
+      ${renderStudentCheckin(student, todayItems)}
 
       <div class="card">
         <div class="card-header">
@@ -1582,6 +1676,7 @@
             const studentsCount = getStudentsByGroup(l.groupId).length;
             const savedToday = Boolean(db.attendance[getAttendanceKey(l.id, todayStr)]);
             const missedToday = !savedToday && !getAttendanceWindow(l, todayStr).open;
+            const reqCount = savedToday ? 0 : db.requests.filter((r) => r.lessonId === l.id && r.date === todayStr).length;
             return `
               <div class="day-card ${eff.hasLesson ? "today" : ""}" style="${eff.hasLesson ? "" : "opacity:0.8;"}">
                 <div class="day-card-top">
@@ -1598,6 +1693,7 @@
                 <div class="muted" style="font-size:12.5px;">
                   ${studentsCount} nafar talaba • ${escapeHtml(formatSchedule(l))}${eff.isCustom ? " • bugun maxsus soat" : ""}
                 </div>
+                ${reqCount ? `<div class="req-note">${reqCount} nafar talaba belgi yubordi</div>` : ""}
                 ${eff.hasLesson && !missedToday ? `
                   <button type="button" class="btn ${savedToday ? "btn-secondary" : "btn-primary"} btn-sm" data-go-attendance="${escapeHtml(l.id)}">
                     ${savedToday ? "Davomatni ko'rish" : "Davomat belgilash"}
@@ -1698,11 +1794,12 @@
     const students = getStudentsByGroup(lesson.groupId);
     const records = {};
     students.forEach((s) => {
-      // Davomatdan keyin guruhga qo'shilgan talaba belgilanmagan holda qoladi
-      const status = existing ? existing.records?.[s.id] : "Keldi";
+      // Saqlanmagan bo'lsa, hamma belgilanmagan holda turadi: ustoz har birini o'zi tasdiqlaydi
+      const status = existing?.records?.[s.id];
       if (status) records[s.id] = status;
     });
     ui.teacherDraftRecords = records;
+    ui.teacherAutoMarks = {};
   }
 
   // Ustoz va admin uchun umumiy sahifa. Admin barcha darslarni ko'radi va yopilgan davomatni ham tuzatadi.
@@ -1737,6 +1834,20 @@
 
     const students = getStudentsByGroup(lesson.groupId);
     const existing = db.attendance[getAttendanceKey(lesson.id, dateStr)];
+    // "Keldim" degan talabalar oldindan "Keldi" bo'lib turadi, ustoz saqlasa tasdiqlangan bo'ladi
+    if (!existing) {
+      students.forEach((s) => {
+        const kind = getRequest(lesson.id, dateStr, s.id)?.kind;
+        if (kind === "came" && !ui.teacherDraftRecords[s.id]) {
+          ui.teacherDraftRecords[s.id] = "Keldi";
+          ui.teacherAutoMarks[s.id] = true;
+        } else if (kind === "absent" && ui.teacherAutoMarks[s.id]) {
+          // Talaba fikrini o'zgartirgan: ustoz o'zi belgilamagan bo'lsa, "Keldi" olib tashlanadi
+          delete ui.teacherDraftRecords[s.id];
+          delete ui.teacherAutoMarks[s.id];
+        }
+      });
+    }
     const win = getAttendanceWindow(lesson, dateStr);
     const lessonTime = win.time || (existing ? existing.time : "");
     const adminMayEdit = isAdmin && Boolean(lessonTime) && Date.now() >= lessonStartMs(dateStr, lessonTime);
@@ -1803,7 +1914,7 @@
 
           ${canEdit && students.length ? `
             <div class="flex-gap">
-              <button type="button" id="mark-all-present-btn" class="btn btn-secondary">Hammasini "Keldi" qilish</button>
+              <button type="button" id="mark-all-present-btn" class="btn btn-secondary">Qolganlarini "Keldi" qilish</button>
               <button type="button" id="save-attendance-btn" class="btn btn-primary">Davomatni saqlash</button>
             </div>
           ` : ""}
@@ -1832,7 +1943,7 @@
                   return `
                     <tr>
                       <td>${idx + 1}</td>
-                      <td><strong>${escapeHtml(st.fullName)}</strong></td>
+                      <td><strong>${escapeHtml(st.fullName)}</strong>${renderRequestNote(getRequest(lesson.id, dateStr, st.id))}</td>
                       <td class="mono muted">${escapeHtml(st.login)}</td>
                       <td>
                         ${canEdit ? `
@@ -3012,12 +3123,65 @@
       });
     });
 
-    if (user.role === "student") bindStudentEvents();
+    if (user.role === "student") bindStudentEvents(user);
     else if (user.role === "teacher") bindTeacherEvents(user);
     else if (user.role === "admin") bindAdminEvents(user);
   }
 
-  function bindStudentEvents() {
+  function openAbsentModal(lesson, dateStr, send, prevReason) {
+    openModal(
+      "Darsga kira olmayman",
+      `
+        <form id="absent-form" class="form-grid">
+          <div class="muted"><strong>${escapeHtml(lessonTitle(lesson))}</strong>, ${escapeHtml(formatUzDate(dateStr))}</div>
+          <div class="field">
+            <label for="absent-reason">Sababi</label>
+            <textarea id="absent-reason" class="input req-textarea" maxlength="300" minlength="3" placeholder="Masalan: Kasal bo'lib qoldim" required>${escapeHtml(prevReason)}</textarea>
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-secondary" data-modal-cancel>Bekor qilish</button>
+            <button type="submit" class="btn btn-primary">Ustozga yuborish</button>
+          </div>
+        </form>
+      `
+    );
+    document.querySelector("[data-modal-cancel]").addEventListener("click", closeModal);
+    document.getElementById("absent-reason").focus();
+    document.getElementById("absent-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const reason = document.getElementById("absent-reason").value.trim();
+      if (reason.length < 3) {
+        showToast("Sababini yozing.", "error");
+        return;
+      }
+      // Xato bo'lsa yozilgan matn yo'qolmasligi uchun oyna faqat muvaffaqiyatda yopiladi
+      if (await send("absent", reason)) closeModal();
+    });
+  }
+
+  function bindStudentEvents(student) {
+    const sender = (lessonId, dateStr) => (kind, reason) => mutate(
+      "rpc_student_send_request",
+      { p_lesson_id: lessonId, p_date: dateStr, p_kind: kind, p_reason: reason },
+      "Ustozga yuborildi. Tasdiqlashini kuting.",
+      () => {
+        db.requests = db.requests.filter((r) => !(r.lessonId === lessonId && r.date === dateStr && r.studentId === student.id));
+        db.requests.push({ lessonId, date: dateStr, studentId: student.id, kind, reason, createdAt: new Date().toISOString() });
+        return null;
+      }
+    );
+    document.querySelectorAll("[data-checkin-came]").forEach((btn) => {
+      btn.addEventListener("click", () => sender(btn.dataset.checkinCame, getTodayISO())("came", ""));
+    });
+    document.querySelectorAll("[data-checkin-absent]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const lesson = db.lessons.find((l) => l.id === btn.dataset.checkinAbsent);
+        if (!lesson) return;
+        const dateStr = getTodayISO();
+        const req = getRequest(lesson.id, dateStr, student.id);
+        openAbsentModal(lesson, dateStr, sender(lesson.id, dateStr), req ? req.reason : "");
+      });
+    });
     const attMonth = document.getElementById("student-att-month");
     if (attMonth) {
       attMonth.addEventListener("change", (e) => {
@@ -3270,6 +3434,7 @@
         const studentId = btn.dataset.studentStatus;
         const statusVal = btn.dataset.statusValue;
         ui.teacherDraftRecords[studentId] = statusVal;
+        delete ui.teacherAutoMarks[studentId];
         render();
       });
     });
@@ -3278,7 +3443,9 @@
       markAllBtn.addEventListener("click", () => {
         const lesson = db.lessons.find((l) => l.id === ui.teacherAttendanceLessonId);
         getStudentsByGroup(lesson.groupId).forEach((s) => {
-          ui.teacherDraftRecords[s.id] = "Keldi";
+          // Belgilangan va "Kira olmayman" deganlarga tegilmaydi
+          const req = getRequest(lesson.id, ui.teacherAttendanceDate || getTodayISO(), s.id);
+          if (!ui.teacherDraftRecords[s.id] && req?.kind !== "absent") ui.teacherDraftRecords[s.id] = "Keldi";
         });
         render();
       });
@@ -3297,6 +3464,11 @@
         }
         const records = { ...ui.teacherDraftRecords };
         const key = getAttendanceKey(lesson.id, dateStr);
+        const unmarked = getStudentsByGroup(lesson.groupId).filter((s) => !records[s.id]);
+        if (!db.attendance[key] && unmarked.length) {
+          showToast(`Hali belgilanmagan: ${unmarked.map((s) => s.fullName).join(", ")}`, "error");
+          return;
+        }
         const timeStr = win.time || (db.attendance[key] ? db.attendance[key].time : "");
         const ok = await mutate(
           isAdmin ? "rpc_admin_save_attendance" : "rpc_teacher_save_attendance",
@@ -4027,6 +4199,23 @@
     refreshFromSupabase({ silent: true });
   }
   setInterval(autoRefreshStudent, 2 * 60 * 1000);
+
+  // Dars paytida tezroq (30 soniyada): ustoz talabalarning yangi belgilarini, talaba esa ustoz javobini ko'rishi uchun
+  function autoRefreshAttendance() {
+    const user = getCurrentUser();
+    if (!IS_SUPABASE || !user || document.hidden || isMutating || isBootstrapping) return;
+    if (document.getElementById("modal-root")?.children.length) return;
+    const today = getTodayISO();
+    if (user.role === "teacher") {
+      // Ro'yxat yoki sana tanlanayotgan bo'lsa, xalaqit bermaymiz
+      const busyField = document.activeElement && document.activeElement.matches("input, select");
+      if (busyField || !document.querySelector('[data-attendance-open="true"]')) return;
+    } else if (user.role !== "student" || !db.requests.some((r) => r.date === today && !db.attendance[getAttendanceKey(r.lessonId, today)])) {
+      return;
+    }
+    refreshFromSupabase({ silent: true });
+  }
+  setInterval(autoRefreshAttendance, 30 * 1000);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
       tickCountdowns();
