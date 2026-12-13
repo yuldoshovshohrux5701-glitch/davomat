@@ -1455,3 +1455,17 @@ body {
 .muted, .subtitle {
   color: var(--text-muted);
 }
+
+/* Uy vazifalari */
+.hw-form {
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  align-items: end;
+}
+.hw-desc {
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#hw-mark-card {
+  scroll-margin-top: 80px;
+}

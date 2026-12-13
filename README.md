@@ -10,6 +10,12 @@ O'quv markazi va guruhlar uchun **Admin**, **Ustoz** va **Talaba** kabinetlariga
 - `supabase/schema.sql` — jadvallar, himoya (RLS) va server funksiyalari + bitta admin hisobi
 - `supabase/demo_data.sql` — *ixtiyoriy* sinov ma'lumotlari (guruhlar, ustozlar, talabalar)
 
+## Davomat va vazifa qoidalari
+- Davomat dars boshlanganidan keyin **40 daqiqagacha** belgilanadi, keyin yopiladi. Muddat serverda tekshiriladi: `_attendance_deadline` (schema.sql) va `ATTENDANCE_WINDOW_MIN` (app.js) bir xil bo'lishi kerak.
+- Saqlangan davomat faqat shu muddat ichida "Tuzatish" orqali o'zgaradi.
+- Har bir darsning turi bor: ma'ruza yoki seminar. Davomat va oylik hisob ular bo'yicha alohida.
+- Ustoz guruhga vazifa beradi va har bir talabani "Topshirdi" yoki "Topshirmadi" deb belgilaydi. Talaba buni o'z kabinetida ko'radi.
+
 ## Narxi
 20–30 foydalanuvchi uchun **butunlay bepul** ishlaydi:
 - **Supabase Free:** 500 MB baza (bunday tizim uchun yillar yetadi), 50 000 faol foydalanuvchi/oy.

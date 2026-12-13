@@ -112,6 +112,21 @@
     student: "Talaba"
   };
 
+  // Dars turlari: davomat va hisob har biri bo'yicha alohida yuritiladi
+  const LESSON_TYPES = [
+    { value: "lecture", label: "Ma'ruza" },
+    { value: "seminar", label: "Seminar" }
+  ];
+
+  const HOMEWORK_OPTIONS = [
+    { value: "Topshirdi", btnClass: "active-present", badgeClass: "badge-success" },
+    { value: "Topshirmadi", btnClass: "active-absent", badgeClass: "badge-danger" }
+  ];
+
+  // Davomat dars boshlanganidan shuncha daqiqa o'tgach yopiladi.
+  // Asosiy tekshiruv serverda: schema.sql dagi _attendance_deadline bilan bir xil bo'lsin.
+  const ATTENDANCE_WINDOW_MIN = 40;
+
   const STATUS_OPTIONS = [
     { value: "Keldi", label: "Keldi", btnClass: "active-present", badgeClass: "badge-success" },
     { value: "Kelmadi", label: "Kelmadi", btnClass: "active-absent", badgeClass: "badge-danger" },
@@ -392,7 +407,8 @@
       groups,
       users,
       lessons,
-      attendance
+      attendance,
+      assignments: []
     };
   }
 
@@ -404,6 +420,7 @@
         const parsed = JSON.parse(raw);
         if (parsed && parsed.users && parsed.groups && parsed.lessons && parsed.attendance) {
           if (!parsed.settings) parsed.settings = { absenceThresholdPercent: 20 };
+          if (!Array.isArray(parsed.assignments)) parsed.assignments = [];
           return parsed;
         }
       }
@@ -491,7 +508,7 @@
 
   // ==================== STATE ====================
   let db = IS_SUPABASE
-    ? { settings: { absenceThresholdPercent: 20 }, groups: [], users: [], lessons: [], attendance: {} }
+    ? { settings: { absenceThresholdPercent: 20 }, groups: [], users: [], lessons: [], attendance: {}, assignments: [] }
     : loadDb();
   let currentUserId = IS_SUPABASE ? null : loadSessionUserId();
   let sessionToken = IS_SUPABASE ? loadToken() : null;
@@ -506,7 +523,8 @@
       groups: Array.isArray(data.groups) ? data.groups : [],
       users: Array.isArray(data.users) ? data.users : [],
       lessons: Array.isArray(data.lessons) ? data.lessons : [],
-      attendance: data.attendance && typeof data.attendance === "object" ? data.attendance : {}
+      attendance: data.attendance && typeof data.attendance === "object" ? data.attendance : {},
+      assignments: Array.isArray(data.assignments) ? data.assignments : []
     };
   }
 
@@ -566,16 +584,21 @@
     // Student state
     studentTab: "schedule",
     studentMonth: getCurrentMonthISO(),
+    studentLessonType: "lecture",
     // Teacher state
     teacherTab: "today",
     teacherScheduleLessonId: "",
     teacherScheduleMonth: getCurrentMonthISO(),
     teacherAttendanceLessonId: "",
     teacherAttendanceDate: getTodayISO(),
-    teacherDraftTime: "",
     teacherDraftRecords: {},
     teacherDraftKey: "",
-    teacherReportLessonId: "",
+    teacherAttendanceEditing: false,
+    teacherLessonType: "",
+    teacherReportKey: "",
+    teacherHomeworkGroupId: "",
+    teacherHomeworkId: "",
+    teacherHomeworkDraft: {},
     teacherReportMonth: getCurrentMonthISO(),
     // Admin state
     adminTab: "users",
@@ -614,6 +637,52 @@
   function getStudentLessons(student) {
     if (!student || !student.groupId) return [];
     return db.lessons.filter((l) => l.groupId === student.groupId);
+  }
+
+  // ==================== DARS TURI (MA'RUZA / SEMINAR) ====================
+  function getLessonType(lesson) {
+    return lesson && lesson.lessonType === "seminar" ? "seminar" : "lecture";
+  }
+
+  function lessonTypeLabel(type) {
+    return LESSON_TYPES.find((t) => t.value === type).label;
+  }
+
+  // Fan nomi va turi: "Ingliz tili (Seminar)". Fan nomining o'zida tur yozilgan bo'lsa, takrorlanmaydi.
+  function lessonTitle(lesson) {
+    const label = lessonTypeLabel(getLessonType(lesson));
+    const plain = (v) => String(v || "").toLowerCase().replace(/[‘’ʻʼ`]/g, "'");
+    return plain(lesson.subject).includes(plain(label)) ? lesson.subject : `${lesson.subject} (${label})`;
+  }
+
+  function renderLessonTypeSelect(id, value) {
+    return `
+      <select id="${id}" class="select">
+        ${LESSON_TYPES.map((t) => `<option value="${t.value}" ${t.value === value ? "selected" : ""}>${t.label}</option>`).join("")}
+      </select>
+    `;
+  }
+
+  // Ma'ruza / Seminar tugmalari. key — ui obyektidagi maydon nomi.
+  function renderLessonTypeTabs(key) {
+    return `
+      <div class="tabs" role="tablist">
+        ${LESSON_TYPES.map((t) => `
+          <button type="button" role="tab" aria-selected="${ui[key] === t.value}" class="tab-btn ${ui[key] === t.value ? "active" : ""}" data-type-tab="${key}" data-type-value="${t.value}">${t.label}</button>
+        `).join("")}
+      </div>
+    `;
+  }
+
+  // Bir xil fan va guruhdagi darslarni birlashtiradi (bir martalik darslar hisobda bitta qatorda chiqishi uchun)
+  function groupLessonsBySubject(lessons) {
+    const map = new Map();
+    lessons.forEach((l) => {
+      const key = [l.groupId, l.teacherId, l.subject.trim().toLowerCase()].join("|");
+      if (!map.has(key)) map.set(key, { key, lesson: l, ids: [] });
+      map.get(key).ids.push(l.id);
+    });
+    return [...map.values()];
   }
 
   // ==================== HAFTALIK JADVAL ====================
@@ -902,13 +971,42 @@
       el.textContent = cd.text;
       el.dataset.state = cd.state;
     });
+    // Davomat sahifasi ochiq turganda vaqt tugasa, o'zi yopiladi
+    const attCard = document.querySelector('[data-attendance-open="true"]');
+    if (attCard && !isMutating) {
+      const lesson = db.lessons.find((l) => l.id === ui.teacherAttendanceLessonId);
+      if (lesson && !getAttendanceWindow(lesson, ui.teacherAttendanceDate || getTodayISO()).open) render();
+    }
   }
 
   function getAttendanceKey(lessonId, dateStr) {
     return `${lessonId}__${dateStr}`;
   }
 
-  function computeMonthlyStatsForStudent(studentId, monthStr, filterLessonId = "all") {
+  // Dars boshlanish vaqti (Toshkent vaqti bilan, qurilma vaqt mintaqasidan qat'i nazar)
+  function lessonStartMs(dateStr, time) {
+    return Date.parse(`${dateStr}T${time}:00+05:00`);
+  }
+
+  // Shu kungi davomat holati: { hasLesson, time, deadlineMs, open }. Serverdagi _attendance_time bilan bir xil qoida.
+  function getAttendanceWindow(lesson, dateStr) {
+    const entry = db.attendance[getAttendanceKey(lesson.id, dateStr)];
+    const eff = getEffectiveTime(lesson, dateStr);
+    // Dars paytida saqlangan davomatda o'sha paytdagi soat qoladi
+    const savedDuringLesson = entry && Date.parse(entry.updatedAt) >= lessonStartMs(dateStr, entry.time);
+    const time = savedDuringLesson ? entry.time : eff.time;
+    if (!time) return { hasLesson: false, time: "", deadlineMs: 0, open: false };
+    const deadlineMs = lessonStartMs(dateStr, time) + ATTENDANCE_WINDOW_MIN * 60000;
+    return { hasLesson: true, time, deadlineMs, open: Date.now() <= deadlineMs };
+  }
+
+  function formatClock(ms) {
+    const d = new Date(ms + 5 * 3600000);
+    return `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`;
+  }
+
+  // lessonIds: hisobga olinadigan darslar ro'yxati
+  function computeMonthlyStatsForStudent(studentId, monthStr, lessonIds) {
     const threshold = Number(db.settings?.absenceThresholdPercent ?? 20);
     let total = 0;
     let present = 0;
@@ -917,7 +1015,7 @@
 
     Object.values(db.attendance).forEach((entry) => {
       if (!entry || !entry.date || !entry.date.startsWith(monthStr)) return;
-      if (filterLessonId !== "all" && entry.lessonId !== filterLessonId) return;
+      if (!lessonIds.includes(entry.lessonId)) return;
       const status = entry.records ? entry.records[studentId] : undefined;
       if (!status) return;
       total += 1;
@@ -942,13 +1040,14 @@
     };
   }
 
-  function getStudentAttendanceEntries(studentId, monthStr) {
+  function getStudentAttendanceEntries(studentId, monthStr, lessonType) {
     const entries = [];
     Object.values(db.attendance).forEach((entry) => {
       if (!entry || !entry.date || !entry.date.startsWith(monthStr)) return;
       const status = entry.records ? entry.records[studentId] : undefined;
       if (!status) return;
       const lesson = db.lessons.find((l) => l.id === entry.lessonId);
+      if (getLessonType(lesson) !== lessonType) return;
       entries.push({
         date: entry.date,
         time: entry.time,
@@ -1153,20 +1252,20 @@
           ${primaryToday ? `
             <div class="today-hero-time">Bugun, soat ${escapeHtml(primaryToday.time)}</div>
             <div class="today-hero-sub">
-              ${escapeHtml(primaryToday.lesson.subject)} • Ustoz: ${escapeHtml(getUserName(primaryToday.lesson.teacherId))} • Guruh: ${escapeHtml(getGroupName(student.groupId))}
+              ${escapeHtml(lessonTitle(primaryToday.lesson))} • Ustoz: ${escapeHtml(getUserName(primaryToday.lesson.teacherId))} • Guruh: ${escapeHtml(getGroupName(student.groupId))}
             </div>
             ${renderCountdown(primaryToday.lesson)}
           ` : `
             <div class="today-hero-time">Bugun dars yo'q</div>
             <div class="today-hero-sub">
               ${nextItem
-                ? `Keyingi dars: ${escapeHtml(formatUzWeekday(nextItem.next.dateStr))}, ${escapeHtml(formatUzShortDate(nextItem.next.dateStr))} — soat ${escapeHtml(nextItem.next.time)} • ${escapeHtml(nextItem.lesson.subject)}`
+                ? `Keyingi dars: ${escapeHtml(formatUzWeekday(nextItem.next.dateStr))}, ${escapeHtml(formatUzShortDate(nextItem.next.dateStr))} — soat ${escapeHtml(nextItem.next.time)} • ${escapeHtml(lessonTitle(nextItem.lesson))}`
                 : "Yaqin kunlarda dars belgilanmagan"}
             </div>
             ${nextItem ? renderCountdown(nextItem.lesson) : ""}
           `}
           <div class="today-hero-sub" style="margin-top:10px; opacity:0.9;">
-            ${lessons.map((l) => `<div><strong>${escapeHtml(l.subject)}:</strong> ${escapeHtml(formatSchedule(l))}</div>`).join("")}
+            ${lessons.map((l) => `<div><strong>${escapeHtml(lessonTitle(l))}:</strong> ${escapeHtml(formatSchedule(l))}</div>`).join("")}
           </div>
         </div>
         ${todayItems.length > 1 ? `
@@ -1174,7 +1273,7 @@
             ${todayItems.map((item) => `
               <div class="today-lesson-chip">
                 <strong>Soat ${escapeHtml(item.time)}</strong>
-                <span>${escapeHtml(item.lesson.subject)}</span>
+                <span>${escapeHtml(lessonTitle(item.lesson))}</span>
                 ${renderCountdown(item.lesson)}
               </div>
             `).join("")}
@@ -1209,7 +1308,7 @@
                 <tr>
                   <td><strong>${escapeHtml(formatUzShortDate(dateStr))}</strong></td>
                   <td>${escapeHtml(formatUzWeekday(dateStr))}</td>
-                  <td>${escapeHtml(l.subject)}</td>
+                  <td>${escapeHtml(lessonTitle(l))}</td>
                   <td>${escapeHtml(getUserName(l.teacherId))}</td>
                   <td><strong>${escapeHtml(eff.time)}</strong></td>
                   <td>
@@ -1228,7 +1327,7 @@
   }
 
   function renderStudentAttendance(student) {
-    const entries = getStudentAttendanceEntries(student.id, ui.studentMonth);
+    const entries = getStudentAttendanceEntries(student.id, ui.studentMonth, ui.studentLessonType);
 
     return `
       <div class="card">
@@ -1245,8 +1344,9 @@
           </div>
         </div>
 
+        ${renderLessonTypeTabs("studentLessonType")}
         ${entries.length === 0 ? `
-          <div class="empty-state">${escapeHtml(formatUzMonth(ui.studentMonth))} oyi uchun hozircha davomat qayd etilmagan.</div>
+          <div class="empty-state">${escapeHtml(formatUzMonth(ui.studentMonth))} oyi uchun hozircha ${lessonTypeLabel(ui.studentLessonType).toLowerCase()} davomati qayd etilmagan.</div>
         ` : `
           <div class="table-wrap">
             <table>
@@ -1283,8 +1383,13 @@
   }
 
   function renderStudentMonthlyReport(student) {
-    const stats = computeMonthlyStatsForStudent(student.id, ui.studentMonth);
-    const lessons = getStudentLessons(student);
+    const allLessons = getStudentLessons(student);
+    const lessonsOfType = (type) => allLessons.filter((l) => getLessonType(l) === type);
+    const statsOfType = (type) => computeMonthlyStatsForStudent(student.id, ui.studentMonth, lessonsOfType(type).map((l) => l.id));
+    const stats = statsOfType(ui.studentLessonType);
+    const subjects = groupLessonsBySubject(lessonsOfType(ui.studentLessonType));
+    // Ogohlantirish qaysi bo'lim ochiqligidan qat'i nazar ko'rinadi
+    const overTypes = LESSON_TYPES.map((t) => ({ label: t.label, s: statsOfType(t.value) })).filter((x) => x.s.isOverThreshold);
 
     return `
       <div class="card">
@@ -1299,12 +1404,14 @@
           </div>
         </div>
 
-        ${stats.isOverThreshold ? `
+        ${overTypes.map(({ label, s }) => `
           <div class="alert alert-danger" style="margin-bottom:16px;">
-            <strong>Diqqat! Qoldirish foizingiz (${stats.missedPercent}%) belgilangan ${stats.threshold}% chegarasidan oshgan.</strong>
-            <span>Sababli: ${stats.excused} • Sababsiz: ${stats.absent}</span>
+            <strong>Diqqat! ${label} bo'yicha qoldirish foizingiz (${s.missedPercent}%) belgilangan ${s.threshold}% chegarasidan oshgan.</strong>
+            <span>Sababli: ${s.excused} • Sababsiz: ${s.absent}</span>
           </div>
-        ` : ""}
+        `).join("")}
+
+        ${renderLessonTypeTabs("studentLessonType")}
 
         <div class="stats-grid" style="margin-bottom:20px;">
           <div class="stat-card">
@@ -1346,8 +1453,8 @@
               </tr>
             </thead>
             <tbody>
-              ${lessons.map((l) => {
-                const s = computeMonthlyStatsForStudent(student.id, ui.studentMonth, l.id);
+              ${subjects.length === 0 ? `<tr><td colspan="7" class="muted">Bu turdagi dars yo'q.</td></tr>` : subjects.map(({ lesson: l, ids }) => {
+                const s = computeMonthlyStatsForStudent(student.id, ui.studentMonth, ids);
                 return `
                   <tr class="${s.isOverThreshold ? "row-alert" : ""}">
                     <td><strong>${escapeHtml(l.subject)}</strong></td>
@@ -1369,7 +1476,55 @@
     `;
   }
 
+  function renderHomeworkBadge(status) {
+    const opt = HOMEWORK_OPTIONS.find((o) => o.value === status);
+    return `<span class="badge ${opt ? opt.badgeClass : "badge-neutral"}">${opt ? opt.value : "Belgilanmagan"}</span>`;
+  }
+
+  function renderStudentHomework(student) {
+    const items = db.assignments
+      .filter((a) => a.groupId === student.groupId)
+      .sort((a, b) => b.dueDate.localeCompare(a.dueDate));
+    const countOf = (status) => items.filter((a) => a.results[student.id] === status).length;
+
+    return `
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Vazifalarim</div>
+            <div class="card-subtitle">Topshirgan-topshirmaganingizni ustoz belgilaydi</div>
+          </div>
+        </div>
+        ${items.length === 0 ? `
+          <div class="empty-state">Hozircha vazifa berilmagan.</div>
+        ` : `
+          <div class="stats-grid" style="margin-bottom:20px;">
+            <div class="stat-card"><div class="stat-label">Jami vazifalar</div><div class="stat-value">${items.length}</div></div>
+            <div class="stat-card"><div class="stat-label">Topshirilgan</div><div class="stat-value" style="color:var(--success);">${countOf("Topshirdi")}</div></div>
+            <div class="stat-card"><div class="stat-label">Topshirilmagan</div><div class="stat-value" style="color:var(--danger);">${countOf("Topshirmadi")}</div></div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Vazifa</th><th>Ustoz</th><th>Topshirish sanasi</th><th>Holat</th></tr></thead>
+              <tbody>
+                ${items.map((a) => `
+                  <tr>
+                    <td><strong>${escapeHtml(a.title)}</strong>${a.description ? `<div class="muted hw-desc">${escapeHtml(a.description)}</div>` : ""}</td>
+                    <td>${escapeHtml(getUserName(a.teacherId))}</td>
+                    <td>${escapeHtml(formatUzDate(a.dueDate))}</td>
+                    <td>${renderHomeworkBadge(a.results[student.id])}</td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        `}
+      </div>
+    `;
+  }
+
   function renderStudentDashboard(student) {
+    if (ui.studentTab === "homework") return renderStudentHomework(student);
     if (ui.studentTab === "attendance") return renderStudentAttendance(student);
     if (ui.studentTab === "report") return renderStudentMonthlyReport(student);
     return renderStudentSchedule(student);
@@ -1382,11 +1537,9 @@
     if (!lessons.some((l) => l.id === ui.teacherScheduleLessonId)) {
       ui.teacherScheduleLessonId = lessons[0].id;
     }
-    if (!lessons.some((l) => l.id === ui.teacherAttendanceLessonId)) {
-      ui.teacherAttendanceLessonId = lessons[0].id;
-    }
-    if (!lessons.some((l) => l.id === ui.teacherReportLessonId)) {
-      ui.teacherReportLessonId = lessons[0].id;
+    if (!ui.teacherLessonType) {
+      const today = getTodayISO();
+      ui.teacherLessonType = getLessonType(lessons.find((l) => getEffectiveTime(l, today).hasLesson) || lessons[0]);
     }
     return lessons;
   }
@@ -1424,25 +1577,26 @@
             .map(({ l, eff }) => {
             const studentsCount = getStudentsByGroup(l.groupId).length;
             const savedToday = Boolean(db.attendance[getAttendanceKey(l.id, todayStr)]);
+            const missedToday = !savedToday && !getAttendanceWindow(l, todayStr).open;
             return `
               <div class="day-card ${eff.hasLesson ? "today" : ""}" style="${eff.hasLesson ? "" : "opacity:0.8;"}">
                 <div class="day-card-top">
                   <span class="badge badge-primary">${escapeHtml(getGroupName(l.groupId))}</span>
                   ${eff.hasLesson ? `
-                    <span class="badge ${savedToday ? "badge-success" : "badge-warning"}">
-                      ${savedToday ? "Davomat saqlangan" : "Kutilmoqda"}
+                    <span class="badge ${savedToday ? "badge-success" : missedToday ? "badge-danger" : "badge-warning"}">
+                      ${savedToday ? "Davomat saqlangan" : missedToday ? "Davomat qilinmadi" : "Kutilmoqda"}
                     </span>
                   ` : `<span class="badge badge-neutral">Bugun dars yo'q</span>`}
                 </div>
-                <div style="font-weight:700; font-size:15px;">${escapeHtml(l.subject)}</div>
+                <div style="font-weight:700; font-size:15px;">${escapeHtml(lessonTitle(l))}</div>
                 ${eff.hasLesson ? `<div class="day-card-time">Soat ${escapeHtml(eff.time)}</div>` : ""}
                 ${renderCountdown(l)}
                 <div class="muted" style="font-size:12.5px;">
                   ${studentsCount} nafar talaba • ${escapeHtml(formatSchedule(l))}${eff.isCustom ? " • bugun maxsus soat" : ""}
                 </div>
-                ${eff.hasLesson ? `
-                  <button type="button" class="btn btn-primary btn-sm" data-go-attendance="${escapeHtml(l.id)}">
-                    Davomat belgilash
+                ${eff.hasLesson && !missedToday ? `
+                  <button type="button" class="btn ${savedToday ? "btn-secondary" : "btn-primary"} btn-sm" data-go-attendance="${escapeHtml(l.id)}">
+                    ${savedToday ? "Davomatni ko'rish" : "Davomat belgilash"}
                   </button>
                 ` : ""}
               </div>
@@ -1463,7 +1617,7 @@
               <select id="teacher-sch-lesson" class="select">
                 ${lessons.map((l) => `
                   <option value="${escapeHtml(l.id)}" ${l.id === activeLesson.id ? "selected" : ""}>
-                    ${escapeHtml(getGroupName(l.groupId))} — ${escapeHtml(l.subject)}
+                    ${escapeHtml(getGroupName(l.groupId))} — ${escapeHtml(lessonTitle(l))}
                   </option>
                 `).join("")}
               </select>
@@ -1535,9 +1689,8 @@
     const key = getAttendanceKey(lesson.id, dateStr);
     if (ui.teacherDraftKey === key) return;
     ui.teacherDraftKey = key;
+    ui.teacherAttendanceEditing = false;
     const existing = db.attendance[key];
-    const eff = getEffectiveTime(lesson, dateStr);
-    ui.teacherDraftTime = existing ? existing.time : (eff.time || lesson.defaultTime);
     const students = getStudentsByGroup(lesson.groupId);
     const records = {};
     students.forEach((s) => {
@@ -1547,27 +1700,62 @@
   }
 
   function renderTeacherAttendance(teacher) {
-    const lessons = ensureTeacherSelections(teacher);
-    if (lessons.length === 0) {
+    const allLessons = ensureTeacherSelections(teacher);
+    if (allLessons.length === 0) {
       return `<div class="card"><div class="empty-state">Sizga dars biriktirilmagan.</div></div>`;
     }
 
-    const lesson = lessons.find((l) => l.id === ui.teacherAttendanceLessonId) || lessons[0];
     const dateStr = ui.teacherAttendanceDate || getTodayISO();
+    const typeName = lessonTypeLabel(ui.teacherLessonType);
+    const lessons = allLessons.filter((l) => getLessonType(l) === ui.teacherLessonType);
+    if (!lessons.some((l) => l.id === ui.teacherAttendanceLessonId)) {
+      // Avval tanlangan kuni darsi bor guruh ochiladi
+      const first = lessons.find((l) => getEffectiveTime(l, dateStr).hasLesson) || lessons[0];
+      ui.teacherAttendanceLessonId = first ? first.id : "";
+    }
+    const lesson = lessons.find((l) => l.id === ui.teacherAttendanceLessonId);
+    if (!lesson) {
+      return `
+        <div class="card">
+          <div class="card-header"><div class="card-title">Davomat belgilash</div></div>
+          ${renderLessonTypeTabs("teacherLessonType")}
+          <div class="empty-state">Sizda ${typeName.toLowerCase()} darsi yo'q.</div>
+        </div>
+      `;
+    }
     syncTeacherAttendanceDraft(lesson, dateStr);
 
     const students = getStudentsByGroup(lesson.groupId);
     const existing = db.attendance[getAttendanceKey(lesson.id, dateStr)];
+    const win = getAttendanceWindow(lesson, dateStr);
+    const canEdit = win.open && (!existing || ui.teacherAttendanceEditing);
+    const closesAt = win.hasLesson ? formatClock(win.deadlineMs) : "";
+
+    let notice = "";
+    if (!win.hasLesson && !existing) {
+      const next = findNextLessonDay(lesson, dateStr, false);
+      notice = `<div class="alert alert-warning">Bu kuni dars yo'q.${next ? ` Keyingi dars: ${escapeHtml(formatUzShortDate(next.dateStr))}, soat ${escapeHtml(next.time)}.` : ""} Qo'shimcha dars bo'lsa, avval uni "Bugungi darslar" bo'limida jadvalga qo'shing.</div>`;
+    } else if (!win.open) {
+      notice = existing
+        ? `<div class="alert alert-info">Davomat saqlangan va yopilgan. Uni endi o'zgartirib bo'lmaydi.</div>`
+        : `<div class="alert alert-danger">Davomat qilinmagan. Vaqti soat ${closesAt} da tugagan: davomat dars boshlanganidan keyin ${ATTENDANCE_WINDOW_MIN} daqiqa ichida belgilanadi.</div>`;
+    } else if (existing && !canEdit) {
+      notice = `<div class="alert alert-info"><span>Davomat saqlandi. Xato bo'lsa, soat ${closesAt} gacha tuzatish mumkin.</span><button type="button" id="edit-attendance-btn" class="btn btn-secondary btn-sm">Tuzatish</button></div>`;
+    } else {
+      notice = `<div class="alert alert-warning">Davomat soat ${closesAt} da yopiladi. Shundan keyin belgilab bo'lmaydi.</div>`;
+    }
 
     return `
-      <div class="card">
+      <div class="card" data-attendance-open="${win.open}">
         <div class="card-header">
           <div>
-            <div class="card-title">Davomat belgilash</div>
-            <div class="card-subtitle">Dars va sanani tanlang. Saqlashda sana va dars soati avtomatik yoziladi.</div>
+            <div class="card-title">Davomat belgilash: ${typeName}</div>
+            <div class="card-subtitle">Ma'ruza va seminar davomati alohida yuritiladi. Dars soati jadvaldan olinadi.</div>
           </div>
-          ${existing ? `<span class="badge badge-success">Avval saqlangan (${escapeHtml(existing.time)})</span>` : `<span class="badge badge-warning">Hali saqlanmagan</span>`}
+          ${existing ? `<span class="badge badge-success">Saqlangan</span>` : `<span class="badge badge-warning">Saqlanmagan</span>`}
         </div>
+
+        ${renderLessonTypeTabs("teacherLessonType")}
 
         <div class="toolbar" style="margin-bottom:18px;">
           <div class="toolbar-group">
@@ -1576,7 +1764,7 @@
               <select id="att-lesson-select" class="select">
                 ${lessons.map((l) => `
                   <option value="${escapeHtml(l.id)}" ${l.id === lesson.id ? "selected" : ""}>
-                    ${escapeHtml(getGroupName(l.groupId))} — ${escapeHtml(l.subject)}
+                    ${escapeHtml(getGroupName(l.groupId))} — ${escapeHtml(l.subject)}${l.onceDate ? ` (${escapeHtml(formatUzShortDate(l.onceDate))})` : ""}
                   </option>
                 `).join("")}
               </select>
@@ -1586,18 +1774,22 @@
               <input id="att-date-input" class="input" type="date" value="${escapeHtml(dateStr)}" />
             </div>
             <div class="field">
-              <label for="att-time-input">Dars boshlanish soati</label>
-              <input id="att-time-input" class="input" ${TIME24_ATTRS} value="${escapeHtml(ui.teacherDraftTime)}" />
+              <label for="att-time-view">Dars soati</label>
+              <input id="att-time-view" class="input" type="text" value="${escapeHtml(win.time || (existing ? existing.time : "—"))}" readonly />
             </div>
           </div>
 
-          <div class="flex-gap">
-            <button type="button" id="mark-all-present-btn" class="btn btn-secondary">Hammasini "Keldi" qilish</button>
-            <button type="button" id="save-attendance-btn" class="btn btn-primary">Davomatni saqlash</button>
-          </div>
+          ${canEdit && students.length ? `
+            <div class="flex-gap">
+              <button type="button" id="mark-all-present-btn" class="btn btn-secondary">Hammasini "Keldi" qilish</button>
+              <button type="button" id="save-attendance-btn" class="btn btn-primary">Davomatni saqlash</button>
+            </div>
+          ` : ""}
         </div>
 
-        ${students.length === 0 ? `
+        <div style="margin-bottom:16px;">${notice}</div>
+
+        ${!canEdit && !existing ? "" : students.length === 0 ? `
           <div class="empty-state">Bu guruhda hozircha talabalar yo'q.</div>
         ` : `
           <div class="table-wrap">
@@ -1607,28 +1799,34 @@
                   <th>#</th>
                   <th>Talaba F.I.Sh.</th>
                   <th>Login</th>
-                  <th>Holat (Keldi / Kelmadi / Sababli)</th>
+                  <th>Holat</th>
                 </tr>
               </thead>
               <tbody>
                 ${students.map((st, idx) => {
                   const currentStatus = ui.teacherDraftRecords[st.id] || "Keldi";
+                  const savedStatus = existing ? existing.records[st.id] : "";
+                  const savedOpt = STATUS_OPTIONS.find((o) => o.value === savedStatus);
                   return `
                     <tr>
                       <td>${idx + 1}</td>
                       <td><strong>${escapeHtml(st.fullName)}</strong></td>
                       <td class="mono muted">${escapeHtml(st.login)}</td>
                       <td>
-                        <div class="status-group">
-                          ${STATUS_OPTIONS.map((opt) => `
-                            <button
-                              type="button"
-                              class="status-btn ${currentStatus === opt.value ? opt.btnClass : ""}"
-                              data-student-status="${escapeHtml(st.id)}"
-                              data-status-value="${opt.value}"
-                            >${opt.label}</button>
-                          `).join("")}
-                        </div>
+                        ${canEdit ? `
+                          <div class="status-group">
+                            ${STATUS_OPTIONS.map((opt) => `
+                              <button
+                                type="button"
+                                class="status-btn ${currentStatus === opt.value ? opt.btnClass : ""}"
+                                data-student-status="${escapeHtml(st.id)}"
+                                data-status-value="${opt.value}"
+                              >${opt.label}</button>
+                            `).join("")}
+                          </div>
+                        ` : savedOpt
+                          ? `<span class="badge ${savedOpt.badgeClass}">${savedOpt.label}</span>`
+                          : `<span class="badge badge-neutral">Belgilanmagan</span>`}
                       </td>
                     </tr>
                   `;
@@ -1642,18 +1840,30 @@
   }
 
   function renderTeacherReport(teacher) {
-    const lessons = ensureTeacherSelections(teacher);
-    if (lessons.length === 0) {
+    const allLessons = ensureTeacherSelections(teacher);
+    if (allLessons.length === 0) {
       return `<div class="card"><div class="empty-state">Sizga dars biriktirilmagan.</div></div>`;
     }
 
-    const lesson = lessons.find((l) => l.id === ui.teacherReportLessonId) || lessons[0];
+    const typeName = lessonTypeLabel(ui.teacherLessonType);
+    const subjects = groupLessonsBySubject(allLessons.filter((l) => getLessonType(l) === ui.teacherLessonType));
+    const selected = subjects.find((x) => x.key === ui.teacherReportKey) || subjects[0];
+    if (!selected) {
+      return `
+        <div class="card">
+          <div class="card-header"><div class="card-title">Guruh oylik hisobi</div></div>
+          ${renderLessonTypeTabs("teacherLessonType")}
+          <div class="empty-state">Sizda ${typeName.toLowerCase()} darsi yo'q.</div>
+        </div>
+      `;
+    }
+    const lesson = selected.lesson;
     const students = getStudentsByGroup(lesson.groupId);
     const threshold = Number(db.settings?.absenceThresholdPercent ?? 20);
 
     const rows = students.map((st) => ({
       student: st,
-      stats: computeMonthlyStatsForStudent(st.id, ui.teacherReportMonth, lesson.id)
+      stats: computeMonthlyStatsForStudent(st.id, ui.teacherReportMonth, selected.ids)
     }));
     const flaggedCount = rows.filter((r) => r.stats.isOverThreshold).length;
 
@@ -1661,15 +1871,15 @@
       <div class="card">
         <div class="card-header">
           <div>
-            <div class="card-title">Guruh oylik hisobi — ${escapeHtml(getGroupName(lesson.groupId))}</div>
+            <div class="card-title">Guruh oylik hisobi: ${escapeHtml(getGroupName(lesson.groupId))}, ${typeName.toLowerCase()}</div>
             <div class="card-subtitle">Fan: ${escapeHtml(lesson.subject)} • Chegara: ${threshold}% (oshgan talabalar qizil rangda ajratiladi)</div>
           </div>
           <div class="toolbar-group">
             <div class="field">
               <label for="rep-lesson-select">Dars / Guruh</label>
               <select id="rep-lesson-select" class="select">
-                ${lessons.map((l) => `
-                  <option value="${escapeHtml(l.id)}" ${l.id === lesson.id ? "selected" : ""}>
+                ${subjects.map(({ key, lesson: l }) => `
+                  <option value="${escapeHtml(key)}" ${key === selected.key ? "selected" : ""}>
                     ${escapeHtml(getGroupName(l.groupId))} — ${escapeHtml(l.subject)}
                   </option>
                 `).join("")}
@@ -1681,6 +1891,8 @@
             </div>
           </div>
         </div>
+
+        ${renderLessonTypeTabs("teacherLessonType")}
 
         ${flaggedCount > 0 ? `
           <div class="alert alert-danger" style="margin-bottom:16px;">
@@ -1737,6 +1949,164 @@
     return [...new Set(getTeacherLessons(teacherId).map((l) => l.groupId))];
   }
 
+  function renderTeacherHomework(teacher) {
+    const groups = getTeacherGroupIds(teacher.id)
+      .map((id) => db.groups.find((g) => g.id === id))
+      .filter(Boolean)
+      .sort((a, b) => a.name.localeCompare(b.name, "uz"));
+    if (groups.length === 0) {
+      return `<div class="card"><div class="empty-state">Sizga guruh biriktirilmagan.</div></div>`;
+    }
+    if (!groups.some((g) => g.id === ui.teacherHomeworkGroupId)) ui.teacherHomeworkGroupId = groups[0].id;
+    const groupId = ui.teacherHomeworkGroupId;
+    const students = getStudentsByGroup(groupId);
+    const items = db.assignments
+      .filter((a) => a.teacherId === teacher.id && a.groupId === groupId)
+      .sort((a, b) => b.dueDate.localeCompare(a.dueDate));
+    const open = items.find((a) => a.id === ui.teacherHomeworkId);
+    const countOf = (a, status) => students.filter((s) => a.results[s.id] === status).length;
+
+    return `
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Yangi vazifa berish</div>
+            <div class="card-subtitle">Vazifa tanlangan guruh talabalarining kabinetida ko'rinadi</div>
+          </div>
+          <div class="field">
+            <label for="hw-group">Guruh</label>
+            <select id="hw-group" class="select">
+              ${groups.map((g) => `<option value="${escapeHtml(g.id)}" ${g.id === groupId ? "selected" : ""}>${escapeHtml(g.name)}</option>`).join("")}
+            </select>
+          </div>
+        </div>
+        <form id="hw-create-form" class="form-grid hw-form">
+          <div class="field">
+            <label for="hw-title">Vazifa nomi</label>
+            <input id="hw-title" class="input" type="text" maxlength="200" placeholder="Masalan: Unit 3, 5-mashq" required />
+          </div>
+          <div class="field">
+            <label for="hw-desc">Izoh</label>
+            <input id="hw-desc" class="input" type="text" maxlength="2000" placeholder="Ixtiyoriy" />
+          </div>
+          <div class="field">
+            <label for="hw-due">Topshirish sanasi</label>
+            <input id="hw-due" class="input" type="date" value="${addDays(getTodayISO(), 1)}" required />
+          </div>
+          <button type="submit" class="btn btn-primary">Vazifa berish</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Berilgan vazifalar: ${escapeHtml(getGroupName(groupId))}</div>
+            <div class="card-subtitle">"Belgilash"ni bosib, kim topshirgan-topshirmaganini belgilang</div>
+          </div>
+        </div>
+        ${items.length === 0 ? `<div class="empty-state">Bu guruhga hali vazifa berilmagan.</div>` : `
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Vazifa</th><th>Topshirish sanasi</th><th>Topshirdi</th><th>Topshirmadi</th><th>Belgilanmagan</th><th>Amallar</th></tr></thead>
+              <tbody>
+                ${items.map((a) => {
+                  const done = countOf(a, "Topshirdi");
+                  const missed = countOf(a, "Topshirmadi");
+                  return `
+                    <tr>
+                      <td><strong>${escapeHtml(a.title)}</strong>${a.description ? `<div class="muted hw-desc">${escapeHtml(a.description)}</div>` : ""}</td>
+                      <td>${escapeHtml(formatUzDate(a.dueDate))}</td>
+                      <td>${done}</td>
+                      <td>${missed}</td>
+                      <td>${students.length - done - missed}</td>
+                      <td>
+                        <div class="flex-gap">
+                          <button type="button" class="btn ${open === a ? "btn-secondary" : "btn-primary"} btn-sm" data-hw-open="${escapeHtml(a.id)}">${open === a ? "Yopish" : "Belgilash"}</button>
+                          <button type="button" class="btn btn-danger btn-sm" data-hw-delete="${escapeHtml(a.id)}">O'chirish</button>
+                        </div>
+                      </td>
+                    </tr>
+                  `;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        `}
+      </div>
+
+      ${open ? `
+        <div class="card" id="hw-mark-card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">${escapeHtml(open.title)}</div>
+              <div class="card-subtitle">Topshirish sanasi: ${escapeHtml(formatUzDate(open.dueDate))}</div>
+            </div>
+            ${students.length ? `
+              <div class="flex-gap">
+                <button type="button" id="hw-all-done" class="btn btn-secondary">Hammasini "Topshirdi" qilish</button>
+                <button type="button" id="hw-save" class="btn btn-primary">Saqlash</button>
+              </div>
+            ` : ""}
+          </div>
+          ${students.length === 0 ? `<div class="empty-state">Bu guruhda hozircha talabalar yo'q.</div>` : `
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>#</th><th>Talaba F.I.Sh.</th><th>Holat</th></tr></thead>
+                <tbody>
+                  ${students.map((st, idx) => `
+                    <tr>
+                      <td>${idx + 1}</td>
+                      <td><strong>${escapeHtml(st.fullName)}</strong></td>
+                      <td>
+                        <div class="status-group">
+                          ${HOMEWORK_OPTIONS.map((opt) => `
+                            <button type="button" class="status-btn ${ui.teacherHomeworkDraft[st.id] === opt.value ? opt.btnClass : ""}" data-hw-student="${escapeHtml(st.id)}" data-hw-value="${opt.value}">${opt.value}</button>
+                          `).join("")}
+                        </div>
+                      </td>
+                    </tr>
+                  `).join("")}
+                </tbody>
+              </table>
+            </div>
+          `}
+        </div>
+      ` : ""}
+
+      ${items.length && students.length ? `
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Talabalar bo'yicha nazorat</div>
+              <div class="card-subtitle">Shu guruhga berilgan barcha vazifalar hisobi</div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>#</th><th>Talaba</th><th>Jami vazifa</th><th>Topshirgan</th><th>Topshirmagan</th><th>Belgilanmagan</th></tr></thead>
+              <tbody>
+                ${students.map((st, idx) => {
+                  const done = items.filter((a) => a.results[st.id] === "Topshirdi").length;
+                  const missed = items.filter((a) => a.results[st.id] === "Topshirmadi").length;
+                  return `
+                    <tr>
+                      <td>${idx + 1}</td>
+                      <td><strong>${escapeHtml(st.fullName)}</strong></td>
+                      <td>${items.length}</td>
+                      <td>${done}</td>
+                      <td>${missed ? `<span class="badge badge-danger">${missed}</span>` : "0"}</td>
+                      <td>${items.length - done - missed}</td>
+                    </tr>
+                  `;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ` : ""}
+    `;
+  }
+
   function renderTeacherGroups(teacher) {
     const groupIds = getTeacherGroupIds(teacher.id);
     const groups = groupIds
@@ -1767,6 +2137,10 @@
           <div class="field">
             <label for="tcg-subject">Fan nomi</label>
             <input id="tcg-subject" class="input" type="text" placeholder="Masalan: Ingliz tili" required />
+          </div>
+          <div class="field">
+            <label for="tcg-type">Dars turi</label>
+            ${renderLessonTypeSelect("tcg-type", "lecture")}
           </div>
           <div style="grid-column:1 / -1;">
             ${renderScheduleEditor("tcg-sched", null)}
@@ -1852,6 +2226,7 @@
   function renderTeacherDashboard(teacher) {
     if (ui.teacherTab === "attendance") return renderTeacherAttendance(teacher);
     if (ui.teacherTab === "report") return renderTeacherReport(teacher);
+    if (ui.teacherTab === "homework") return renderTeacherHomework(teacher);
     if (ui.teacherTab === "groups" && teacher.canManageGroups) return renderTeacherGroups(teacher);
     return renderTeacherTodayAndSchedule(teacher);
   }
@@ -2097,6 +2472,10 @@
             <input id="new-lesson-subject" class="input" type="text" placeholder="Masalan: Sun'iy intellekt" required />
           </div>
           <div class="field">
+            <label for="new-lesson-type">Dars turi</label>
+            ${renderLessonTypeSelect("new-lesson-type", "lecture")}
+          </div>
+          <div class="field">
             <label for="new-lesson-group">Guruh</label>
             <select id="new-lesson-group" class="select">
               ${db.groups.map((g) => `<option value="${escapeHtml(g.id)}">${escapeHtml(g.name)}</option>`).join("")}
@@ -2133,7 +2512,7 @@
                 const overrideEntries = Object.entries(l.timeOverrides || {}).sort((a, b) => a[0].localeCompare(b[0]));
                 return `
                   <tr>
-                    <td><strong>${escapeHtml(l.subject)}</strong></td>
+                    <td><strong>${escapeHtml(lessonTitle(l))}</strong></td>
                     <td><span class="badge badge-primary">${escapeHtml(getGroupName(l.groupId))}</span></td>
                     <td>${escapeHtml(getUserName(l.teacherId))}</td>
                     <td><strong>${escapeHtml(formatSchedule(l))}</strong></td>
@@ -2171,7 +2550,8 @@
       return [
         { id: "schedule", label: "Jadval", tabKey: "studentTab" },
         { id: "attendance", label: "Mening davomatim", tabKey: "studentTab" },
-        { id: "report", label: "Oylik hisob", tabKey: "studentTab" }
+        { id: "report", label: "Oylik hisob", tabKey: "studentTab" },
+        { id: "homework", label: "Vazifalar", tabKey: "studentTab" }
       ];
     }
     if (role === "teacher") {
@@ -2179,6 +2559,7 @@
         { id: "today", label: "Bugungi darslar", tabKey: "teacherTab" },
         { id: "attendance", label: "Davomat belgilash", tabKey: "teacherTab" },
         { id: "report", label: "Guruh hisobi", tabKey: "teacherTab" },
+        { id: "homework", label: "Vazifalar", tabKey: "teacherTab" },
         ...(user.canManageGroups ? [{ id: "groups", label: "Guruhlarim", tabKey: "teacherTab" }] : [])
       ];
     }
@@ -2600,6 +2981,13 @@
       });
     });
 
+    document.querySelectorAll("[data-type-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        ui[btn.dataset.typeTab] = btn.dataset.typeValue;
+        render();
+      });
+    });
+
     if (user.role === "student") bindStudentEvents();
     else if (user.role === "teacher") bindTeacherEvents(user);
     else if (user.role === "admin") bindAdminEvents(user);
@@ -2630,6 +3018,7 @@
         const name = document.getElementById("tcg-name").value.trim();
         const description = document.getElementById("tcg-desc").value.trim();
         const subject = document.getElementById("tcg-subject").value.trim();
+        const lessonType = document.getElementById("tcg-type").value;
         if (!name || !subject) return;
         if (isGroupNameTaken(name, null)) {
           showToast("Bunday nomli guruh allaqachon mavjud.", "error");
@@ -2642,12 +3031,12 @@
         }
         await mutate(
           "rpc_teacher_create_group",
-          { p_name: name, p_description: description, p_subject: subject, p_time: sr.time, p_weekly_schedule: sr.schedule, p_once_date: sr.onceDate },
+          { p_name: name, p_description: description, p_subject: subject, p_time: sr.time, p_weekly_schedule: sr.schedule, p_once_date: sr.onceDate, p_lesson_type: lessonType },
           `"${name}" guruhi ochildi.`,
           () => {
             const gid = uid("grp");
             db.groups.push({ id: gid, name, description });
-            db.lessons.push({ id: uid("les"), subject, groupId: gid, teacherId: teacher.id, ...scheduleFields(sr), timeOverrides: {} });
+            db.lessons.push({ id: uid("les"), subject, lessonType, groupId: gid, teacherId: teacher.id, ...scheduleFields(sr), timeOverrides: {} });
             return null;
           }
         );
@@ -2737,12 +3126,104 @@
     });
   }
 
+  function bindTeacherHomeworkEvents(teacher) {
+    const groupSel = document.getElementById("hw-group");
+    if (!groupSel) return;
+    groupSel.addEventListener("change", () => {
+      ui.teacherHomeworkGroupId = groupSel.value;
+      ui.teacherHomeworkId = "";
+      render();
+    });
+
+    document.getElementById("hw-create-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const title = document.getElementById("hw-title").value.trim();
+      const description = document.getElementById("hw-desc").value.trim();
+      const dueDate = document.getElementById("hw-due").value;
+      const groupId = ui.teacherHomeworkGroupId;
+      if (!title || !dueDate) return;
+      await mutate(
+        "rpc_teacher_create_assignment",
+        { p_group_id: groupId, p_title: title, p_description: description, p_due_date: dueDate },
+        `"${title}" vazifasi berildi.`,
+        () => {
+          db.assignments.push({ id: uid("hw"), groupId, teacherId: teacher.id, title, description, dueDate, results: {} });
+          return null;
+        }
+      );
+    });
+
+    document.querySelectorAll("[data-hw-open]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.hwOpen;
+        const item = db.assignments.find((a) => a.id === id);
+        ui.teacherHomeworkId = ui.teacherHomeworkId === id || !item ? "" : id;
+        ui.teacherHomeworkDraft = item ? { ...item.results } : {};
+        render();
+        const card = document.getElementById("hw-mark-card");
+        if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    });
+
+    document.querySelectorAll("[data-hw-delete]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.hwDelete;
+        const item = db.assignments.find((a) => a.id === id);
+        if (!item) return;
+        if (!window.confirm(`"${item.title}" vazifasi o'chirilsinmi?\n\nTalabalarning shu vazifa bo'yicha belgilari ham o'chadi.`)) return;
+        await mutate("rpc_teacher_delete_assignment", { p_assignment_id: id }, "Vazifa o'chirildi.", () => {
+          db.assignments = db.assignments.filter((a) => a.id !== id);
+          return null;
+        });
+      });
+    });
+
+    // Belgilashda sahifa qayta chizilmaydi: yuqoridagi formaga yozilgan matn o'chib ketmasligi uchun
+    const setMark = (studentId, value) => {
+      ui.teacherHomeworkDraft[studentId] = value;
+      document.querySelectorAll(`[data-hw-student="${studentId}"]`).forEach((b) => {
+        const opt = HOMEWORK_OPTIONS.find((o) => o.value === b.dataset.hwValue);
+        b.classList.toggle(opt.btnClass, opt.value === value);
+      });
+    };
+    document.querySelectorAll("[data-hw-student]").forEach((btn) => {
+      btn.addEventListener("click", () => setMark(btn.dataset.hwStudent, btn.dataset.hwValue));
+    });
+    const allDone = document.getElementById("hw-all-done");
+    if (allDone) {
+      allDone.addEventListener("click", () => {
+        getStudentsByGroup(ui.teacherHomeworkGroupId).forEach((s) => setMark(s.id, "Topshirdi"));
+      });
+    }
+    const saveBtn = document.getElementById("hw-save");
+    if (saveBtn) {
+      saveBtn.addEventListener("click", async () => {
+        const id = ui.teacherHomeworkId;
+        const results = { ...ui.teacherHomeworkDraft };
+        if (!Object.keys(results).length) {
+          showToast("Avval kamida bitta talabani belgilang.", "error");
+          return;
+        }
+        const ok = await mutate("rpc_teacher_save_assignment_results", { p_assignment_id: id, p_results: results }, "Vazifa natijalari saqlandi.", () => {
+          db.assignments.find((a) => a.id === id).results = results;
+          return null;
+        });
+        if (ok) {
+          ui.teacherHomeworkId = "";
+          render();
+        }
+      });
+    }
+  }
+
   function bindTeacherEvents(teacher) {
     bindTeacherGroupEvents(teacher);
+    bindTeacherHomeworkEvents(teacher);
     // Go to attendance from Today's cards
     document.querySelectorAll("[data-go-attendance]").forEach((btn) => {
       btn.addEventListener("click", () => {
         ui.teacherAttendanceLessonId = btn.dataset.goAttendance;
+        ui.teacherLessonType = getLessonType(db.lessons.find((l) => l.id === btn.dataset.goAttendance));
         ui.teacherAttendanceDate = getTodayISO();
         ui.teacherDraftKey = "";
         ui.teacherTab = "attendance";
@@ -2847,10 +3328,11 @@
         render();
       });
     }
-    const attTime = document.getElementById("att-time-input");
-    if (attTime) {
-      attTime.addEventListener("change", (e) => {
-        ui.teacherDraftTime = e.target.value;
+    const editAttBtn = document.getElementById("edit-attendance-btn");
+    if (editAttBtn) {
+      editAttBtn.addEventListener("click", () => {
+        ui.teacherAttendanceEditing = true;
+        render();
       });
     }
     document.querySelectorAll("[data-student-status]").forEach((btn) => {
@@ -2876,43 +3358,34 @@
         const lesson = db.lessons.find((l) => l.id === ui.teacherAttendanceLessonId);
         if (!lesson) return;
         const dateStr = ui.teacherAttendanceDate || getTodayISO();
-        const timeStr = (document.getElementById("att-time-input")?.value) || ui.teacherDraftTime || lesson.defaultTime;
-
-        if (IS_SUPABASE) {
-          await runRemoteMutation(
-            "rpc_teacher_save_attendance",
-            {
-              p_lesson_id: lesson.id,
-              p_date: dateStr,
-              p_time: timeStr,
-              p_records: { ...ui.teacherDraftRecords }
-            },
-            `${formatUzDate(dateStr)} (${timeStr}) davomati muvaffaqiyatli saqlandi.`
-          );
+        const win = getAttendanceWindow(lesson, dateStr);
+        if (!win.open) {
+          showToast("Davomat vaqti tugagan.", "error");
+          render();
           return;
         }
-
-        // If teacher changed the time right on the attendance form, keep override in sync
-        if (!lesson.timeOverrides) lesson.timeOverrides = {};
-        const scheduled = getEffectiveTime({ ...lesson, timeOverrides: {} }, dateStr);
-        if (!scheduled.hasLesson || timeStr !== scheduled.time) {
-          lesson.timeOverrides[dateStr] = timeStr;
-        } else {
-          delete lesson.timeOverrides[dateStr];
+        const records = { ...ui.teacherDraftRecords };
+        const ok = await mutate(
+          "rpc_teacher_save_attendance",
+          { p_lesson_id: lesson.id, p_date: dateStr, p_time: win.time, p_records: records },
+          `${formatUzDate(dateStr)} (${win.time}) davomati saqlandi.`,
+          () => {
+            db.attendance[getAttendanceKey(lesson.id, dateStr)] = {
+              lessonId: lesson.id,
+              date: dateStr,
+              time: win.time,
+              teacherId: teacher.id,
+              updatedAt: new Date().toISOString(),
+              records
+            };
+            return null;
+          }
+        );
+        // Saqlangach ro'yxat faqat ko'rish holatiga o'tadi
+        if (ok) {
+          ui.teacherDraftKey = "";
+          render();
         }
-
-        const key = getAttendanceKey(lesson.id, dateStr);
-        db.attendance[key] = {
-          lessonId: lesson.id,
-          date: dateStr,
-          time: timeStr,
-          teacherId: teacher.id,
-          updatedAt: new Date().toISOString(),
-          records: { ...ui.teacherDraftRecords }
-        };
-        saveDb(db);
-        showToast(`${formatUzDate(dateStr)} (${timeStr}) davomati muvaffaqiyatli saqlandi.`);
-        render();
       });
     }
 
@@ -2920,7 +3393,7 @@
     const repLesson = document.getElementById("rep-lesson-select");
     if (repLesson) {
       repLesson.addEventListener("change", (e) => {
-        ui.teacherReportLessonId = e.target.value;
+        ui.teacherReportKey = e.target.value;
         render();
       });
     }
@@ -3075,7 +3548,7 @@
                 <div style="font-weight:700; margin-bottom:8px;">Biriktirilgan guruhlar</div>
                 ${teacherLessons.length ? `
                   <ul style="margin:0 0 12px 18px; padding:0;">
-                    ${teacherLessons.map((l) => `<li><strong>${escapeHtml(getGroupName(l.groupId))}</strong> — ${escapeHtml(l.subject)} (${escapeHtml(formatSchedule(l))})</li>`).join("")}
+                    ${teacherLessons.map((l) => `<li><strong>${escapeHtml(getGroupName(l.groupId))}</strong> — ${escapeHtml(lessonTitle(l))} (${escapeHtml(formatSchedule(l))})</li>`).join("")}
                   </ul>
                 ` : `<div class="muted" style="margin-bottom:12px;">Hali hech qaysi guruhga biriktirilmagan.</div>`}
                 ${db.groups.length ? `
@@ -3337,6 +3810,7 @@
         const subject = document.getElementById("new-lesson-subject").value.trim();
         const groupId = document.getElementById("new-lesson-group").value;
         const teacherId = document.getElementById("new-lesson-teacher").value;
+        const lessonType = document.getElementById("new-lesson-type").value;
         if (!subject || !groupId || !teacherId) {
           showToast("Guruh va ustoz mavjudligini tekshiring.", "error");
           return;
@@ -3355,7 +3829,8 @@
               p_teacher_id: teacherId,
               p_default_time: sr.time,
               p_weekly_schedule: sr.schedule,
-              p_once_date: sr.onceDate
+              p_once_date: sr.onceDate,
+              p_lesson_type: lessonType
             },
             `"${subject}" darsi jadvalga qo'shildi: ${formatSchedule(scheduleFields(sr))}`
           );
@@ -3364,6 +3839,7 @@
         db.lessons.push({
           id: uid("les"),
           subject,
+          lessonType,
           groupId,
           teacherId,
           ...scheduleFields(sr),
@@ -3391,6 +3867,10 @@
                   ${teachers.map((t) => `<option value="${escapeHtml(t.id)}" ${t.id === lesson.teacherId ? "selected" : ""}>${escapeHtml(t.fullName)}</option>`).join("")}
                 </select>
               </div>
+              <div class="field">
+                <label for="modal-lesson-type">Dars turi</label>
+                ${renderLessonTypeSelect("modal-lesson-type", getLessonType(lesson))}
+              </div>
               ${renderScheduleEditor("modal-lesson-sched", lesson)}
               <div class="muted" style="font-size:13px; border-top:1px solid var(--border); padding-top:12px;">
                 Jadvaldan tashqari: bitta kun uchun soatni o'zgartirish yoki qo'shimcha dars (ixtiyoriy):
@@ -3414,6 +3894,7 @@
         document.getElementById("modal-lesson-form").addEventListener("submit", async (e) => {
           e.preventDefault();
           const nextTeacherId = document.getElementById("modal-lesson-teacher").value;
+          const lessonType = document.getElementById("modal-lesson-type").value;
           const customDate = document.getElementById("modal-lesson-date").value;
           const customTime = normalizeTime24(document.getElementById("modal-lesson-custom-time").value);
           const sr = readScheduleEditor("modal-lesson-sched");
@@ -3432,14 +3913,15 @@
                 p_custom_date: customDate && customTime ? customDate : null,
                 p_custom_time: customDate && customTime ? customTime : null,
                 p_weekly_schedule: sr.schedule,
-                p_once_date: sr.onceDate
+                p_once_date: sr.onceDate,
+                p_lesson_type: lessonType
               },
               `Dars jadvali yangilandi: ${formatSchedule(scheduleFields(sr))}`
             );
             return;
           }
           if (nextTeacherId) lesson.teacherId = nextTeacherId;
-          Object.assign(lesson, scheduleFields(sr));
+          Object.assign(lesson, scheduleFields(sr), { lessonType });
           if (customDate && customTime) {
             if (!lesson.timeOverrides) lesson.timeOverrides = {};
             lesson.timeOverrides[customDate] = customTime;
