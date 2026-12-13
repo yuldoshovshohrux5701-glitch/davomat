@@ -83,8 +83,34 @@ const requestText = (r: Any) =>
     ? `<b>${esc(r.name)}</b> "Keldim" deb belgiladi.`
     : `<b>${esc(r.name)}</b> darsga kira olmaydi.\nSababi: ${esc(r.reason)}`;
 
+// ==================== BUYRUQLAR MENYUSI ====================
+const START = { command: "start", description: "Bosh menyu" };
+const ADMIN = { command: "admin", description: "Adminga murojaat" };
+const LOGOUT = { command: "chiqish", description: "Botdan chiqish" };
+const COMMANDS: Record<string, { command: string; description: string }[]> = {
+  admin: [START, LOGOUT],
+  teacher: [
+    START,
+    { command: "soat", description: "Bugungi dars soati, masalan /soat 15:30" },
+    { command: "davomat", description: "Bugungi davomat" },
+    { command: "hisobot", description: "Guruhning oylik hisobi" },
+    { command: "xabar", description: "Talabalarga umumiy xabar" },
+    ADMIN,
+    LOGOUT,
+  ],
+  student: [START, { command: "hisobim", description: "Shu oydagi hisobim" }, ADMIN, LOGOUT],
+};
+
+// Har bir chatga o'z roliga mos buyruqlar; rol bo'lmasa (kirilmagan) faqat umumiy /start qoladi
+async function syncCommands(chat: number, role?: string) {
+  const scope = { type: "chat", chat_id: chat };
+  if (role) await tg("setMyCommands", { scope, commands: COMMANDS[role] });
+  else await tg("deleteMyCommands", { scope });
+}
+
 // ==================== KIRISH ====================
 async function askLogin(chat: number, intro = "") {
+  await syncCommands(chat);
   await rpc("bot_set_state", { p_chat: chat, p_state: { step: "login" } });
   await send(chat, `${intro}Saytdagi <b>loginingizni</b> yozing:`, { remove_keyboard: true });
 }
@@ -99,6 +125,7 @@ async function finishLogin(chat: number, login: string, password: string, messag
     return;
   }
   if (res.error) return askLogin(chat, `${esc(res.error)}\n\n`);
+  await syncCommands(chat, res.role);
   await send(chat, `Xush kelibsiz, <b>${esc(res.fullName)}</b>! Parolingiz yozilgan xabar o'chirildi.\n\n${helpText(res.role)}`, MENU[res.role]);
 }
 
@@ -365,6 +392,7 @@ async function onMessage(msg: Any) {
 
   if (cmd === "chiqish") {
     await rpc("bot_logout", { p_chat: chat });
+    await syncCommands(chat);
     await send(chat, "Botdan chiqdingiz. Qayta kirish uchun /start ni bosing.", { remove_keyboard: true });
     return;
   }
@@ -405,6 +433,7 @@ async function onMessage(msg: Any) {
     if (text === BTN.report || cmd === "hisobot") return teacherReport(chat);
     if (text === BTN.msg || cmd === "xabar") return teacherMessage(chat);
   }
+  if (cmd === "start") await syncCommands(chat, user.role);
   await send(chat, helpText(user.role), MENU[user.role]);
 }
 
@@ -474,18 +503,8 @@ async function setup() {
     secret_token: await webhookSecret(),
     allowed_updates: ["message", "callback_query"],
   });
-  await tg("setMyCommands", {
-    commands: [
-      { command: "start", description: "Botga kirish" },
-      { command: "soat", description: "Ustoz: bugungi dars soati, masalan /soat 15:30" },
-      { command: "davomat", description: "Ustoz: bugungi davomat" },
-      { command: "hisobot", description: "Ustoz: guruhning oylik hisobi" },
-      { command: "xabar", description: "Ustoz: talabalarga umumiy xabar" },
-      { command: "admin", description: "Adminga murojaat" },
-      { command: "hisobim", description: "Talaba: shu oydagi hisobim" },
-      { command: "chiqish", description: "Botdan chiqish" },
-    ],
-  });
+  await tg("setMyCommands", { commands: [{ command: "start", description: "Botga kirish" }] });
+  for (const c of await rpc("bot_linked", {})) await syncCommands(c.chat, c.role);
   return { ok: hook.ok, bot: `@${me.result.username}`, rasm: await setPhoto(me.result.id) };
 }
 

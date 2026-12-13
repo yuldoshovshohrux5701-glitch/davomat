@@ -716,6 +716,14 @@ BEGIN
 END;
 $$;
 
+-- Botga kirgan chatlar va ularning roli (buyruqlar menyusini yangilash uchun)
+CREATE OR REPLACE FUNCTION public.bot_linked()
+RETURNS JSONB LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public
+AS $$
+  SELECT COALESCE(jsonb_agg(jsonb_build_object('chat', c.chat_id, 'role', u.role)), '[]'::jsonb)
+  FROM public.bot_chats c JOIN public.app_users u ON u.id = c.user_id;
+$$;
+
 -- ===== Ruxsatlar: faqat bot serveri =====
 DO $$
 DECLARE
