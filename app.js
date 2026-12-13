@@ -1284,7 +1284,7 @@
       <div class="card">
         <div class="card-header">
           <div>
-            <div class="card-title">Keyingi darslar (2 hafta)</div>
+            <div class="card-title">Yaqin 14 kundagi darslar</div>
             <div class="card-subtitle">Faqat dars bor kunlar ko'rsatilgan. Ustoz biror kun soatini o'zgartirsa, shu yerda yangi soat ko'rinadi.</div>
           </div>
         </div>
@@ -1303,7 +1303,7 @@
             </thead>
             <tbody>
               ${upcomingRows.length === 0 ? `
-                <tr><td colspan="6" class="muted">Keyingi 2 haftada dars belgilanmagan.</td></tr>
+                <tr><td colspan="6" class="muted">Yaqin 14 kunda dars belgilanmagan.</td></tr>
               ` : upcomingRows.map(({ dateStr, lesson: l, eff }) => `
                 <tr>
                   <td><strong>${escapeHtml(formatUzShortDate(dateStr))}</strong></td>
