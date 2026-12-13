@@ -443,6 +443,85 @@ BEGIN
 END;
 $$;
 
+-- ===== Xabarlar =====
+-- Ustozning guruhlari (umumiy xabar yuborish uchun)
+CREATE OR REPLACE FUNCTION public.bot_teacher_groups(p_chat BIGINT)
+RETURNS JSONB
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public
+AS $$
+DECLARE
+  v_user public.app_users := public._bot_user(p_chat, 'teacher');
+BEGIN
+  RETURN (
+    SELECT COALESCE(jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name) ORDER BY g.name), '[]'::jsonb)
+    FROM public.groups g
+    WHERE EXISTS (SELECT 1 FROM public.lessons l WHERE l.group_id = g.id AND l.teacher_id = v_user.id)
+  );
+END;
+$$;
+
+-- Umumiy xabar kimlarga boradi. p_group_id bo'sh bo'lsa, ustozning barcha guruhlari.
+CREATE OR REPLACE FUNCTION public.bot_broadcast(p_chat BIGINT, p_group_id TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public
+AS $$
+DECLARE
+  v_user public.app_users := public._bot_user(p_chat, 'teacher');
+  v_groups TEXT[];
+BEGIN
+  SELECT array_agg(DISTINCT l.group_id) INTO v_groups
+  FROM public.lessons l
+  WHERE l.teacher_id = v_user.id AND (p_group_id IS NULL OR l.group_id = p_group_id);
+  IF v_groups IS NULL THEN
+    RAISE EXCEPTION 'Bu guruh sizga biriktirilmagan.' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN jsonb_build_object(
+    'teacher', v_user.full_name,
+    'students', (SELECT count(*) FROM public.app_users WHERE role = 'student' AND group_id = ANY (v_groups)),
+    'chats', (SELECT COALESCE(jsonb_agg(c.chat_id), '[]'::jsonb) FROM public.bot_chats c
+              JOIN public.app_users u ON u.id = c.user_id WHERE u.role = 'student' AND u.group_id = ANY (v_groups))
+  );
+END;
+$$;
+
+-- Talabaning xabari shu guruhga dars beradigan ustozlarga boradi
+CREATE OR REPLACE FUNCTION public.bot_to_teacher(p_chat BIGINT)
+RETURNS JSONB
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public
+AS $$
+DECLARE
+  v_user public.app_users := public._bot_user(p_chat, 'student');
+BEGIN
+  RETURN jsonb_build_object(
+    'studentId', v_user.id, 'name', v_user.full_name,
+    'group', (SELECT name FROM public.groups WHERE id = v_user.group_id),
+    'chats', (SELECT COALESCE(jsonb_agg(c.chat_id), '[]'::jsonb) FROM public.bot_chats c
+              WHERE c.user_id IN (SELECT l.teacher_id FROM public.lessons l WHERE l.group_id = v_user.group_id))
+  );
+END;
+$$;
+
+-- Ustoz o'z talabasiga javob yozadi
+CREATE OR REPLACE FUNCTION public.bot_reply_target(p_chat BIGINT, p_student_id TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public
+AS $$
+DECLARE
+  v_user public.app_users := public._bot_user(p_chat, 'teacher');
+  v_student public.app_users;
+BEGIN
+  SELECT * INTO v_student FROM public.app_users WHERE id = p_student_id AND role = 'student';
+  IF NOT FOUND OR NOT EXISTS (SELECT 1 FROM public.lessons l WHERE l.group_id = v_student.group_id AND l.teacher_id = v_user.id) THEN
+    RAISE EXCEPTION 'Bu talaba sizning guruhingizda emas.' USING ERRCODE = '42501';
+  END IF;
+  RETURN jsonb_build_object(
+    'teacher', v_user.full_name, 'name', v_student.full_name,
+    'chat', (SELECT chat_id FROM public.bot_chats WHERE user_id = v_student.id)
+  );
+END;
+$$;
+
 -- ===== Ruxsatlar: faqat bot serveri =====
 DO $$
 DECLARE

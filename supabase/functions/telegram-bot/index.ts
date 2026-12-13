@@ -13,10 +13,10 @@ const MONTHS = ["yanvar", "fevral", "mart", "aprel", "may", "iyun", "iyul", "avg
 const TYPE_LABEL: Record<string, string> = { lecture: "Ma'ruza", seminar: "Seminar" };
 const STATUS_LABEL: Record<string, string> = { Keldi: "Keldi", Sababli: "Sababli", Kelmadi: "Sababsiz" };
 
-const BTN = { came: "Keldim", absent: "Kira olmayman", mine: "Hisobim", today: "Bugungi davomat", report: "Hisobot", time: "Dars soati" };
+const BTN = { came: "Keldim", absent: "Kira olmayman", mine: "Hisobim", today: "Bugungi davomat", report: "Hisobot", time: "Dars soati", msg: "Xabar yuborish" };
 const MENU: Record<string, unknown> = {
   student: { keyboard: [[BTN.came, BTN.absent], [BTN.mine]], resize_keyboard: true },
-  teacher: { keyboard: [[BTN.today, BTN.time], [BTN.report]], resize_keyboard: true },
+  teacher: { keyboard: [[BTN.today, BTN.time], [BTN.report, BTN.msg]], resize_keyboard: true },
 };
 
 // deno-lint-ignore no-explicit-any
@@ -103,8 +103,8 @@ async function finishLogin(chat: number, login: string, password: string, messag
 
 function helpText(role: string) {
   return role === "teacher"
-    ? "<b>Buyruqlar</b>\n/soat 15:30 — bugungi dars soatini talabalarga yuborish\n/davomat — bugungi ro'yxat va javob kutayotganlar\n/hisobot — guruh bo'yicha oylik hisob\n/chiqish — botdan chiqish"
-    : "Darsga kirganda <b>Keldim</b> ni bosing. Kira olmasangiz, <b>Kira olmayman</b> ni bosib, sababini yozing.\n\n/hisobim — shu oyda nechta dars qoldirganingiz\n/chiqish — botdan chiqish";
+    ? "<b>Buyruqlar</b>\n/soat 15:30 — bugungi dars soatini talabalarga yuborish\n/davomat — bugungi ro'yxat va javob kutayotganlar\n/hisobot — guruh bo'yicha oylik hisob\n/xabar — talabalarga umumiy xabar\n/chiqish — botdan chiqish"
+    : "Darsga kirganda <b>Keldim</b> ni bosing. Kira olmasangiz, <b>Kira olmayman</b> ni bosib, sababini yozing.\nUstozga gapingiz bo'lsa, shunchaki yozib yuboring.\n\n/hisobim — shu oyda nechta dars qoldirganingiz\n/chiqish — botdan chiqish";
 }
 
 // ==================== TALABA ====================
@@ -225,6 +225,65 @@ async function teacherReport(chat: number) {
   }
 }
 
+// ==================== YOZISHMA ====================
+const MAX_TEXT = 3000;
+
+async function deliver(chats: number[], text: string, markup?: unknown) {
+  const results = await Promise.all(chats.map((c) => send(c, text, markup).catch(() => ({ ok: false }))));
+  return results.filter((x) => x.ok).length;
+}
+
+async function teacherMessage(chat: number) {
+  const groups = await rpc("bot_teacher_groups", { p_chat: chat });
+  if (!groups.length) {
+    await send(chat, "Sizga hali guruh biriktirilmagan.");
+  } else if (groups.length === 1) {
+    await askBroadcast(chat, groups[0].id);
+  } else {
+    await send(chat, "Qaysi guruhga yozasiz?", {
+      inline_keyboard: [
+        ...groups.map((g: Any) => [{ text: g.name, callback_data: `g:${g.id}` }]),
+        [{ text: "Barcha guruhlarimga", callback_data: "g:all" }],
+      ],
+    });
+  }
+}
+
+async function askBroadcast(chat: number, group: string) {
+  await rpc("bot_broadcast", { p_chat: chat, p_group_id: group === "all" ? null : group });
+  await rpc("bot_set_state", { p_chat: chat, p_state: { step: "broadcast", group } });
+  await send(chat, "Talabalarga yuboriladigan xabarni yozing.\n\nBekor qilish: /bekor");
+}
+
+async function sendBroadcast(chat: number, group: string, text: string) {
+  const r = await rpc("bot_broadcast", { p_chat: chat, p_group_id: group === "all" ? null : group });
+  await rpc("bot_set_state", { p_chat: chat, p_state: {} });
+  const ok = await deliver(r.chats, `<b>Ustoz ${esc(r.teacher)}:</b>\n${esc(text.slice(0, MAX_TEXT))}`);
+  const rest = r.students - ok;
+  await send(chat, `Xabar ${ok} nafar talabaga yuborildi.${rest ? `\n${rest} nafariga yetib bormadi: botga ulanmagan.` : ""}`, MENU.teacher);
+}
+
+async function studentMessage(chat: number, text: string) {
+  const r = await rpc("bot_to_teacher", { p_chat: chat });
+  const ok = await deliver(r.chats, `<b>${esc(r.name)}</b> (${esc(r.group)}) yozdi:\n${esc(text.slice(0, MAX_TEXT))}`, {
+    inline_keyboard: [[{ text: "Javob yozish", callback_data: `m:${r.studentId}` }]],
+  });
+  await send(chat, ok ? "Xabaringiz ustozga yuborildi." : "Ustoz hali botga ulanmagan, xabar yetib bormadi.", MENU.student);
+}
+
+async function askReply(chat: number, student: string) {
+  const r = await rpc("bot_reply_target", { p_chat: chat, p_student_id: student });
+  await rpc("bot_set_state", { p_chat: chat, p_state: { step: "reply", student } });
+  await send(chat, `<b>${esc(r.name)}</b> uchun javobingizni yozing.\n\nBekor qilish: /bekor`);
+}
+
+async function sendReply(chat: number, student: string, text: string) {
+  const r = await rpc("bot_reply_target", { p_chat: chat, p_student_id: student });
+  await rpc("bot_set_state", { p_chat: chat, p_state: {} });
+  const ok = r.chat ? await deliver([r.chat], `<b>Ustoz ${esc(r.teacher)}:</b>\n${esc(text.slice(0, MAX_TEXT))}`) : 0;
+  await send(chat, ok ? `Javob ${esc(r.name)} ga yuborildi.` : "Javob yetib bormadi: talaba botga ulanmagan.", MENU.teacher);
+}
+
 // ==================== XABARLAR ====================
 async function onMessage(msg: Any) {
   const chat = msg.chat.id;
@@ -254,18 +313,22 @@ async function onMessage(msg: Any) {
   }
 
   const isMenu = Object.values(BTN).includes(text);
-  if (state.step === "reason") {
+  // Buyruq emas, oddiy matn
+  const isPlain = Boolean(text) && !text.startsWith("/") && !isMenu;
+  if (["reason", "broadcast", "reply"].includes(state.step)) {
     if (!cmd && !isMenu) {
-      if (text.length < 3) {
-        await send(chat, "Sababini matn bilan yozing. Bekor qilish: /bekor");
+      if (!isPlain || (state.step === "reason" && text.length < 3)) {
+        await send(chat, "Matn yozing. Bekor qilish: /bekor");
         return;
       }
+      if (state.step === "broadcast") return sendBroadcast(chat, state.group, text);
+      if (state.step === "reply") return sendReply(chat, state.student, text);
       await submitRequest(chat, { p_lesson_id: state.lesson, p_date: state.date, p_kind: "absent", p_reason: text });
       return;
     }
     await rpc("bot_set_state", { p_chat: chat, p_state: {} });
     if (cmd === "bekor") {
-      await send(chat, "Bekor qilindi.", MENU.student);
+      await send(chat, "Bekor qilindi.", MENU[user.role]);
       return;
     }
   }
@@ -274,11 +337,13 @@ async function onMessage(msg: Any) {
     if (text === BTN.came) return studentCame(chat, null, null);
     if (text === BTN.absent) return studentAbsent(chat, null, null);
     if (text === BTN.mine || cmd === "hisobim") return studentReport(chat);
+    if (isPlain) return studentMessage(chat, text);
   } else {
     if (cmd === "soat") return teacherTime(chat, arg);
     if (text === BTN.time) return teacherTime(chat, "");
     if (text === BTN.today || cmd === "davomat") return teacherToday(chat);
     if (text === BTN.report || cmd === "hisobot") return teacherReport(chat);
+    if (text === BTN.msg || cmd === "xabar") return teacherMessage(chat);
   }
   await send(chat, helpText(user.role), MENU[user.role]);
 }
@@ -298,6 +363,8 @@ async function onCallback(cb: Any) {
     return announceTime(chat, id, `${extra.slice(0, 2)}:${extra.slice(2)}`);
   }
   if (action === "l") return showAttendance(chat, id);
+  if (action === "g") return askBroadcast(chat, id);
+  if (action === "m") return askReply(chat, id);
   if (action === "r") {
     const r = await rpc("bot_mark_rest", { p_chat: chat, p_lesson_id: id });
     await tg("editMessageReplyMarkup", { chat_id: chat, message_id: messageId });
@@ -340,6 +407,7 @@ async function setup() {
       { command: "soat", description: "Ustoz: bugungi dars soati, masalan /soat 15:30" },
       { command: "davomat", description: "Ustoz: bugungi davomat" },
       { command: "hisobot", description: "Ustoz: guruhning oylik hisobi" },
+      { command: "xabar", description: "Ustoz: talabalarga umumiy xabar" },
       { command: "hisobim", description: "Talaba: shu oydagi hisobim" },
       { command: "chiqish", description: "Botdan chiqish" },
     ],
