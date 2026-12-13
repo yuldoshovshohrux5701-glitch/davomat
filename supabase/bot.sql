@@ -724,6 +724,131 @@ AS $$
   FROM public.bot_chats c JOIN public.app_users u ON u.id = c.user_id;
 $$;
 
+-- ===== Oylik Excel hisobot =====
+CREATE TABLE IF NOT EXISTS public.bot_settings (key TEXT PRIMARY KEY, value JSONB NOT NULL);
+ALTER TABLE public.bot_settings ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.bot_settings FROM anon, authenticated;
+
+CREATE TABLE IF NOT EXISTS public.bot_report_queue (month DATE PRIMARY KEY);
+ALTER TABLE public.bot_report_queue ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.bot_report_queue FROM anon, authenticated;
+
+-- Admin hisobot kanalini ulaydi (p_channel NULL bo'lsa, uzadi)
+CREATE OR REPLACE FUNCTION public.bot_set_channel(p_chat BIGINT, p_channel BIGINT, p_title TEXT)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER SET search_path = public
+AS $$
+DECLARE
+  v_user public.app_users := public._bot_user(p_chat, 'admin');
+BEGIN
+  IF p_channel IS NULL THEN
+    DELETE FROM public.bot_settings WHERE key = 'channel';
+  ELSE
+    INSERT INTO public.bot_settings (key, value)
+    VALUES ('channel', jsonb_build_object('id', p_channel, 'title', p_title))
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
+  END IF;
+END;
+$$;
+
+-- Kim qaysi faylni oladi: admin hammasini (kanal ulangan bo'lsa, o'sha yerga), ustoz faqat o'zinikini
+CREATE OR REPLACE FUNCTION public.bot_export_target(p_chat BIGINT)
+RETURNS JSONB LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public
+AS $$
+DECLARE
+  v_user public.app_users;
+  v_channel JSONB;
+BEGIN
+  SELECT u.* INTO v_user FROM public.bot_chats c JOIN public.app_users u ON u.id = c.user_id WHERE c.chat_id = p_chat;
+  IF NOT FOUND OR v_user.role NOT IN ('admin', 'teacher') THEN
+    RAISE EXCEPTION 'Fayl faqat ustoz va admin uchun.' USING ERRCODE = '42501';
+  END IF;
+  IF v_user.role = 'admin' THEN
+    SELECT value INTO v_channel FROM public.bot_settings WHERE key = 'channel';
+  END IF;
+  RETURN jsonb_build_object(
+    'teacherId', CASE WHEN v_user.role = 'teacher' THEN v_user.id END,
+    'chat', COALESCE((v_channel->>'id')::bigint, p_chat),
+    'channel', v_channel->>'title'
+  );
+END;
+$$;
+
+-- Bir oylik davomat va vazifalar. p_teacher_id NULL bo'lsa, hammasi.
+CREATE OR REPLACE FUNCTION public.bot_export(p_teacher_id TEXT, p_month DATE)
+RETURNS JSONB LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public
+AS $$
+  SELECT jsonb_build_object(
+    'attendance', (
+      SELECT COALESCE(jsonb_agg(jsonb_build_array(
+        to_char(s.att_date, 'DD.MM.YYYY'), s.lesson_time, public._bot_title(l), g.name, t.full_name, u.full_name,
+        CASE r.status WHEN 'Kelmadi' THEN 'Sababsiz' ELSE r.status END
+      ) ORDER BY s.att_date, s.lesson_time, g.name, u.full_name), '[]'::jsonb)
+      FROM public.attendance_records r
+      JOIN public.attendance_sessions s ON s.id = r.session_id
+      JOIN public.lessons l ON l.id = s.lesson_id
+      JOIN public.groups g ON g.id = l.group_id
+      JOIN public.app_users t ON t.id = l.teacher_id
+      JOIN public.app_users u ON u.id = r.student_id
+      WHERE s.att_date >= date_trunc('month', p_month) AND s.att_date < date_trunc('month', p_month) + INTERVAL '1 month'
+        AND (p_teacher_id IS NULL OR l.teacher_id = p_teacher_id)
+    ),
+    'homework', (
+      SELECT COALESCE(jsonb_agg(jsonb_build_array(
+        to_char(a.due_date, 'DD.MM.YYYY'), a.title, g.name, t.full_name, u.full_name, COALESCE(r.status, 'Belgilanmagan')
+      ) ORDER BY a.due_date, a.title, g.name, u.full_name), '[]'::jsonb)
+      FROM public.assignments a
+      JOIN public.groups g ON g.id = a.group_id
+      LEFT JOIN public.app_users t ON t.id = a.teacher_id
+      JOIN public.app_users u ON u.group_id = a.group_id AND u.role = 'student'
+      LEFT JOIN public.assignment_results r ON r.assignment_id = a.id AND r.student_id = u.id
+      WHERE a.due_date >= date_trunc('month', p_month) AND a.due_date < date_trunc('month', p_month) + INTERVAL '1 month'
+        AND (p_teacher_id IS NULL OR a.teacher_id = p_teacher_id)
+    )
+  );
+$$;
+
+-- Har oyning 1-sanasida o'tgan oy navbatga qo'yiladi va bot serveri chaqiriladi
+CREATE OR REPLACE FUNCTION public._bot_monthly()
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER SET search_path = public
+AS $$
+BEGIN
+  INSERT INTO public.bot_report_queue (month)
+  VALUES (date_trunc('month', public._bot_today() - INTERVAL '1 month')::date)
+  ON CONFLICT DO NOTHING;
+  PERFORM net.http_post(
+    url := 'https://ruhfvxadkzqefmqdpdqq.supabase.co/functions/v1/telegram-bot?monthly=1',
+    body := '{}'::jsonb
+  );
+END;
+$$;
+-- 04:00 UTC = Toshkent vaqti bilan 09:00
+SELECT cron.schedule('bot-monthly-report', '0 4 1 * *', 'SELECT public._bot_monthly()');
+
+CREATE OR REPLACE FUNCTION public.bot_take_reports()
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public
+AS $$
+DECLARE
+  v_months JSONB;
+  v_targets JSONB;
+  v_channel BIGINT;
+BEGIN
+  WITH taken AS (DELETE FROM public.bot_report_queue WHERE month IS NOT NULL RETURNING month)
+  SELECT COALESCE(jsonb_agg(month), '[]'::jsonb) INTO v_months FROM taken;
+
+  SELECT (value->>'id')::bigint INTO v_channel FROM public.bot_settings WHERE key = 'channel';
+  SELECT COALESCE(jsonb_agg(jsonb_build_object('chat', x.chat, 'teacherId', x.teacher_id)), '[]'::jsonb) INTO v_targets
+  FROM (
+    SELECT v_channel AS chat, NULL::text AS teacher_id WHERE v_channel IS NOT NULL
+    UNION ALL
+    SELECT c.chat_id, NULL FROM public.bot_chats c JOIN public.app_users u ON u.id = c.user_id
+    WHERE u.role = 'admin' AND v_channel IS NULL
+    UNION ALL
+    SELECT c.chat_id, u.id FROM public.bot_chats c JOIN public.app_users u ON u.id = c.user_id WHERE u.role = 'teacher'
+  ) x;
+  RETURN jsonb_build_object('months', v_months, 'targets', v_targets);
+END;
+$$;
+
 -- ===== Ruxsatlar: faqat bot serveri =====
 DO $$
 DECLARE

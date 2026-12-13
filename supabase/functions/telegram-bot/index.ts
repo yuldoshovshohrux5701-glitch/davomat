@@ -3,6 +3,8 @@
 // Funksiya sozlamasida "Verify JWT" o'chirilgan bo'lishi kerak: Telegram so'rovlari maxfiy sarlavha bilan tekshiriladi.
 // Birinchi marta yoqish: funksiya manzilini brauzerda bir marta ochish kifoya (webhook o'rnatiladi).
 
+import * as XLSX from "npm:xlsx@0.18.5";
+
 const TOKEN = Deno.env.get("TELEGRAM_BOT_TOKEN") ?? "";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -83,18 +85,101 @@ const requestText = (r: Any) =>
     ? `<b>${esc(r.name)}</b> "Keldim" deb belgiladi.`
     : `<b>${esc(r.name)}</b> darsga kira olmaydi.\nSababi: ${esc(r.reason)}`;
 
+// ==================== EXCEL HISOBOT ====================
+function sheet(rows: Any[][], widths: number[]) {
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  ws["!cols"] = widths.map((wch) => ({ wch }));
+  return ws;
+}
+
+function workbook(data: Any): Uint8Array {
+  // Talaba bo'yicha jami
+  const totals = new Map<string, Any[]>();
+  for (const [, , , group, , student, status] of data.attendance) {
+    const key = `${group}|${student}`;
+    const row = totals.get(key) ?? [student, group, 0, 0, 0, 0];
+    row[2] += 1;
+    row[status === "Keldi" ? 3 : status === "Sababli" ? 4 : 5] += 1;
+    totals.set(key, row);
+  }
+  const summary = [...totals.values()].sort((a, b) => `${a[1]} ${a[0]}`.localeCompare(`${b[1]} ${b[0]}`));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, sheet([["Talaba", "Guruh", "Darslar", "Keldi", "Sababli", "Sababsiz"], ...summary], [30, 14, 10, 8, 10, 10]), "Jami");
+  XLSX.utils.book_append_sheet(wb, sheet([["Sana", "Soat", "Fan", "Guruh", "Ustoz", "Talaba", "Holat"], ...data.attendance], [12, 7, 30, 14, 24, 30, 10]), "Davomat");
+  XLSX.utils.book_append_sheet(wb, sheet([["Muddat", "Vazifa", "Guruh", "Ustoz", "Talaba", "Holat"], ...data.homework], [12, 30, 14, 24, 30, 14]), "Vazifalar");
+  return new Uint8Array(XLSX.write(wb, { type: "array", bookType: "xlsx" }));
+}
+
+// Fayl serverda saqlanmaydi: xotirada yig'iladi va darhol yuboriladi
+async function sendExcel(chat: number, teacherId: string | null, month: string) {
+  const data = await rpc("bot_export", { p_teacher_id: teacherId, p_month: month });
+  const [year, m] = month.split("-");
+  const name = `${MONTHS[Number(m) - 1]} ${year}`;
+  const form = new FormData();
+  form.append("chat_id", String(chat));
+  form.append("caption", `📊 ${name}: davomat va vazifalar\nDavomat yozuvlari: ${data.attendance.length}`);
+  form.append("document", new Blob([workbook(data)]), `davomat-${year}-${m}.xlsx`);
+  const res = await fetch(`https://api.telegram.org/bot${TOKEN}/sendDocument`, { method: "POST", body: form });
+  return Boolean((await res.json()).ok);
+}
+
+// Toshkent vaqti bo'yicha joriy yoki o'tgan oy (YYYY-MM-01)
+function monthStart(previous: boolean) {
+  const d = new Date(Date.now() + 5 * 3600 * 1000);
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - (previous ? 1 : 0), 1)).toISOString().slice(0, 10);
+}
+
+async function sendFile(chat: number, arg: string) {
+  const t = await rpc("bot_export_target", { p_chat: chat });
+  const ok = await sendExcel(t.chat, t.teacherId, monthStart(/tgan/i.test(arg)));
+  if (!ok) await send(chat, "Faylni yuborib bo'lmadi. Kanal ulangan bo'lsa, bot unda admin ekanini tekshiring.");
+  else if (t.chat !== chat) await send(chat, `✅ Fayl "${esc(t.channel)}" kanaliga yuborildi.`);
+}
+
+async function monthlyReports() {
+  const { months, targets } = await rpc("bot_take_reports", {});
+  let sent = 0;
+  for (const month of months) {
+    for (const t of targets) {
+      if (await sendExcel(t.chat, t.teacherId, month).catch(() => false)) sent++;
+    }
+  }
+  return { ok: true, months: months.length, sent };
+}
+
+async function linkChannel(chat: number, channel: Any) {
+  const test = await send(channel.id, "✅ Kanal ulandi. Har oyning 1-sanasida davomat hisoboti (Excel) shu yerga keladi.");
+  if (!test.ok) {
+    await send(chat, "Kanalga yozib bo'lmadi. Avval botni kanalga <b>administrator</b> qilib qo'shing (xabar joylash huquqi bilan), keyin postni qayta uzating.");
+    return;
+  }
+  await rpc("bot_set_channel", { p_chat: chat, p_channel: channel.id, p_title: channel.title });
+  await send(chat, `✅ "${esc(channel.title)}" kanali ulandi.\n\nHozir sinab ko'rish: /fayl`);
+}
+
+async function channelHelp(chat: number, arg: string) {
+  if (/chir|uzish/i.test(arg)) {
+    await rpc("bot_set_channel", { p_chat: chat, p_channel: null, p_title: null });
+    await send(chat, "Kanal uzildi. Oylik fayl shu chatga keladi.");
+    return;
+  }
+  await send(chat, "📢 <b>Hisobot kanalini ulash</b>\n\n1. Yopiq kanal oching.\n2. Botni kanalga administrator qilib qo'shing.\n3. Kanalga biror narsa yozib, o'sha postni shu yerga uzating (forward).\n\nKanalni uzish: /kanal o'chirish");
+}
+
 // ==================== BUYRUQLAR MENYUSI ====================
 const START = { command: "start", description: "Bosh menyu" };
 const ADMIN = { command: "admin", description: "Adminga murojaat" };
 const LOGOUT = { command: "chiqish", description: "Botdan chiqish" };
+const FILE = { command: "fayl", description: "Excel hisobot (o'tgan oy: /fayl otgan)" };
 const COMMANDS: Record<string, { command: string; description: string }[]> = {
-  admin: [START, LOGOUT],
+  admin: [START, FILE, { command: "kanal", description: "Hisobot kanalini ulash" }, LOGOUT],
   teacher: [
     START,
     { command: "soat", description: "Bugungi dars soati, masalan /soat 15:30" },
     { command: "davomat", description: "Bugungi davomat" },
     { command: "hisobot", description: "Guruhning oylik hisobi" },
     { command: "xabar", description: "Talabalarga umumiy xabar" },
+    FILE,
     ADMIN,
     LOGOUT,
   ],
@@ -131,10 +216,10 @@ async function finishLogin(chat: number, login: string, password: string, messag
 
 function helpText(role: string) {
   if (role === "admin") {
-    return "Ustoz va talabalarning murojaatlari shu yerga keladi. Javob berish uchun xabar ostidagi <b>Javob yozish</b> ni bosing.\n\nDars va jadvalni saytda boshqarasiz.\n/chiqish — botdan chiqish";
+    return "Ustoz va talabalarning murojaatlari shu yerga keladi. Javob berish uchun xabar ostidagi <b>Javob yozish</b> ni bosing.\n\nDars va jadvalni saytda boshqarasiz.\n/fayl — shu oyning Excel hisoboti\n/kanal — oylik hisobot kanalini ulash\n/chiqish — botdan chiqish";
   }
   return role === "teacher"
-    ? "<b>Buyruqlar</b>\n/soat 15:30 — bugungi dars soatini talabalarga yuborish\n/davomat — bugungi ro'yxat va javob kutayotganlar\n/hisobot — guruh bo'yicha oylik hisob\n/xabar — talabalarga umumiy xabar\n/admin — adminga murojaat\n/chiqish — botdan chiqish"
+    ? "<b>Buyruqlar</b>\n/soat 15:30 — bugungi dars soatini talabalarga yuborish\n/davomat — bugungi ro'yxat va javob kutayotganlar\n/hisobot — guruh bo'yicha oylik hisob\n/xabar — talabalarga umumiy xabar\n/fayl — Excel hisobot\n/admin — adminga murojaat\n/chiqish — botdan chiqish"
     : "Darsga kirganda <b>Keldim</b> ni bosing. Kira olmasangiz, <b>Kira olmayman</b> ni bosib, sababini yozing.\nUstozga gapingiz bo'lsa, shunchaki yozib yuboring.\n\n/admin — adminga murojaat\n/hisobim — shu oyda nechta dars qoldirganingiz\n/chiqish — botdan chiqish";
 }
 
@@ -397,6 +482,13 @@ async function onMessage(msg: Any) {
     return;
   }
 
+  if (user.role === "admin") {
+    const source = msg.forward_origin?.chat ?? msg.forward_from_chat;
+    if (source?.type === "channel") return linkChannel(chat, source);
+    if (cmd === "kanal") return channelHelp(chat, arg);
+  }
+  if (user.role !== "student" && cmd === "fayl") return sendFile(chat, arg);
+
   const isMenu = Object.values(BTN).includes(text);
   // Buyruq emas, oddiy matn
   const isPlain = Boolean(text) && !text.startsWith("/") && !isMenu;
@@ -505,7 +597,7 @@ async function setup() {
   });
   await tg("setMyCommands", { commands: [{ command: "start", description: "Botga kirish" }] });
   for (const c of await rpc("bot_linked", {})) await syncCommands(c.chat, c.role);
-  return { ok: hook.ok, bot: `@${me.result.username}`, rasm: await setPhoto(me.result.id) };
+  return { ok: hook.ok, bot: `@${me.result.username}`, rasm: await setPhoto(me.result.id), excel: workbook({ attendance: [], homework: [] }).length };
 }
 
 Deno.serve(async (req) => {
@@ -513,6 +605,8 @@ Deno.serve(async (req) => {
   if (req.method === "GET") return Response.json(await setup());
   // Baza chaqiradi. Maxfiy emas: faqat navbatdagi tayyor xabarlarni yuboradi, har birini bir marta.
   if (new URL(req.url).searchParams.has("notify")) return Response.json(await notify());
+  // Oylik hisobot: faqat navbatda oy bo'lsa yuboradi (navbatni faqat baza to'ldiradi)
+  if (new URL(req.url).searchParams.has("monthly")) return Response.json(await monthlyReports());
   if (req.headers.get("X-Telegram-Bot-Api-Secret-Token") !== await webhookSecret()) return new Response("Forbidden", { status: 403 });
 
   const update: Any = await req.json().catch(() => ({}));
