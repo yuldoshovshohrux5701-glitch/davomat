@@ -1,0 +1,371 @@
+// Davomat tizimining Telegram boti (Supabase Edge Function).
+// Token kodda emas: Supabase -> Edge Functions -> Secrets -> TELEGRAM_BOT_TOKEN.
+// Funksiya sozlamasida "Verify JWT" o'chirilgan bo'lishi kerak: Telegram so'rovlari maxfiy sarlavha bilan tekshiriladi.
+// Birinchi marta yoqish: funksiya manzilini brauzerda bir marta ochish kifoya (webhook o'rnatiladi).
+
+const TOKEN = Deno.env.get("TELEGRAM_BOT_TOKEN") ?? "";
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
+const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+const SITE_URL = "https://yuldoshovshohrux5701-glitch.github.io/davomat/";
+const FUNCTION_URL = `${SUPABASE_URL}/functions/v1/telegram-bot`;
+
+const MONTHS = ["yanvar", "fevral", "mart", "aprel", "may", "iyun", "iyul", "avgust", "sentyabr", "oktyabr", "noyabr", "dekabr"];
+const TYPE_LABEL: Record<string, string> = { lecture: "Ma'ruza", seminar: "Seminar" };
+const STATUS_LABEL: Record<string, string> = { Keldi: "Keldi", Sababli: "Sababli", Kelmadi: "Sababsiz" };
+
+const BTN = { came: "Keldim", absent: "Kira olmayman", mine: "Hisobim", today: "Bugungi davomat", report: "Hisobot", time: "Dars soati" };
+const MENU: Record<string, unknown> = {
+  student: { keyboard: [[BTN.came, BTN.absent], [BTN.mine]], resize_keyboard: true },
+  teacher: { keyboard: [[BTN.today, BTN.time], [BTN.report]], resize_keyboard: true },
+};
+
+// deno-lint-ignore no-explicit-any
+type Any = any;
+
+class UserError extends Error {}
+
+const esc = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+async function tg(method: string, body: Record<string, unknown>): Promise<Any> {
+  const res = await fetch(`https://api.telegram.org/bot${TOKEN}/${method}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (!data.ok) console.error(method, data.description);
+  return data;
+}
+
+const send = (chat: number, text: string, markup?: unknown) =>
+  tg("sendMessage", { chat_id: chat, text, parse_mode: "HTML", ...(markup ? { reply_markup: markup } : {}) });
+
+async function rpc(fn: string, params: Record<string, unknown>): Promise<Any> {
+  const headers: Record<string, string> = { apikey: SERVICE_KEY, "Content-Type": "application/json" };
+  if (SERVICE_KEY.startsWith("eyJ")) headers.Authorization = `Bearer ${SERVICE_KEY}`;
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, { method: "POST", headers, body: JSON.stringify(params) });
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!res.ok) {
+    // Bular foydalanuvchiga tushunarli qilib yozilgan xatolar
+    if (["22023", "42501", "28000"].includes(data?.code) && !/permission denied/i.test(data.message)) throw new UserError(data.message);
+    throw new Error(`${fn}: ${text}`);
+  }
+  return data;
+}
+
+async function webhookSecret() {
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`webhook:${TOKEN}`));
+  return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// "9:30", "15.30", "1530" -> "09:30", "15:30"
+function parseTime(raw: string): string | null {
+  const m = raw.trim().match(/^(\d{1,2})[:. ]?(\d{2})$/);
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return null;
+  return `${m[1].padStart(2, "0")}:${m[2]}`;
+}
+
+function currentMonth() {
+  const d = new Date(Date.now() + 5 * 3600_000);
+  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+}
+
+const decisionButtons = (id: number, kind: string) => ({
+  inline_keyboard: [kind === "came"
+    ? [{ text: "Tasdiqlash", callback_data: `y:${id}` }, { text: "Rad etish", callback_data: `x:${id}` }]
+    : [{ text: "Sababli", callback_data: `y:${id}` }, { text: "Sababsiz", callback_data: `x:${id}` }]],
+});
+
+const requestText = (r: Any) =>
+  r.kind === "came"
+    ? `<b>${esc(r.name)}</b> "Keldim" deb belgiladi.`
+    : `<b>${esc(r.name)}</b> darsga kira olmaydi.\nSababi: ${esc(r.reason)}`;
+
+// ==================== KIRISH ====================
+async function askLogin(chat: number, intro = "") {
+  await rpc("bot_set_state", { p_chat: chat, p_state: { step: "login" } });
+  await send(chat, `${intro}Saytdagi <b>loginingizni</b> yozing:`, { remove_keyboard: true });
+}
+
+async function finishLogin(chat: number, login: string, password: string, messageId: number) {
+  // Parol chatda qolmasin
+  await tg("deleteMessage", { chat_id: chat, message_id: messageId });
+  const res = await rpc("bot_login", { p_chat: chat, p_login: login, p_password: password });
+  if (res.error === "must_change") {
+    await rpc("bot_set_state", { p_chat: chat, p_state: {} });
+    await send(chat, `Sizda hali vaqtinchalik parol turibdi. Avval saytga kirib, o'z parolingizni qo'ying:\n${SITE_URL}\n\nKeyin shu yerda /start ni bosing.`);
+    return;
+  }
+  if (res.error) return askLogin(chat, `${esc(res.error)}\n\n`);
+  await send(chat, `Xush kelibsiz, <b>${esc(res.fullName)}</b>! Parolingiz yozilgan xabar o'chirildi.\n\n${helpText(res.role)}`, MENU[res.role]);
+}
+
+function helpText(role: string) {
+  return role === "teacher"
+    ? "<b>Buyruqlar</b>\n/soat 15:30 — bugungi dars soatini talabalarga yuborish\n/davomat — bugungi ro'yxat va javob kutayotganlar\n/hisobot — guruh bo'yicha oylik hisob\n/chiqish — botdan chiqish"
+    : "Darsga kirganda <b>Keldim</b> ni bosing. Kira olmasangiz, <b>Kira olmayman</b> ni bosib, sababini yozing.\n\n/hisobim — shu oyda nechta dars qoldirganingiz\n/chiqish — botdan chiqish";
+}
+
+// ==================== TALABA ====================
+async function studentCame(chat: number, lesson: string | null, date: string | null) {
+  await submitRequest(chat, { p_lesson_id: lesson, p_date: date, p_kind: "came", p_reason: "" });
+}
+
+async function studentAbsent(chat: number, lesson: string | null, date: string | null) {
+  const r = await rpc("bot_student_request", { p_chat: chat, p_lesson_id: lesson, p_date: date, p_kind: "absent", p_reason: "", p_check: true });
+  await rpc("bot_set_state", { p_chat: chat, p_state: { step: "reason", lesson: r.lessonId, date: r.date } });
+  await send(chat, `${esc(r.title)}, soat ${r.time}.\nNega kira olmaysiz? Sababini yozing (masalan: Kasal bo'lib qoldim).\n\nBekor qilish: /bekor`);
+}
+
+async function submitRequest(chat: number, params: Record<string, unknown>) {
+  const r = await rpc("bot_student_request", { p_chat: chat, ...params, p_check: false });
+  await rpc("bot_set_state", { p_chat: chat, p_state: {} });
+  const sent = r.chat ? await send(r.chat, `${esc(r.group)}, ${esc(r.title)}, soat ${r.time}\n\n${requestText(r)}`, decisionButtons(r.requestId, r.kind)) : null;
+  await send(chat, sent?.ok
+    ? "Ustozga yuborildi. Javobini shu yerda olasiz."
+    : "Belgingiz saqlandi, lekin ustoz hali botga ulanmagan. Unga o'zingiz ham xabar bering.", MENU.student);
+}
+
+async function studentReport(chat: number) {
+  const rows = await rpc("bot_my_report", { p_chat: chat });
+  const lines = rows.map((r: Any) => {
+    const missed = r.excused + r.absent;
+    return `<b>${TYPE_LABEL[r.type]}</b>: ${r.total} ta darsdan ${missed} tasini qoldirdingiz${missed ? ` (sababli: ${r.excused}, sababsiz: ${r.absent})` : ""}`;
+  });
+  await send(chat, `Hisobingiz, ${currentMonth()}\n\n${lines.join("\n") || "Bu oyda hali davomat yozilmagan."}`);
+}
+
+// ==================== USTOZ ====================
+async function teacherTime(chat: number, arg: string) {
+  if (!arg) {
+    await send(chat, "Dars soatini shunday yozing:\n<code>/soat 15:30</code>");
+    return;
+  }
+  const time = parseTime(arg);
+  if (!time) {
+    await send(chat, "Soat noto'g'ri. Masalan: <code>/soat 15:30</code>");
+    return;
+  }
+  const lessons = await rpc("bot_teacher_lessons", { p_chat: chat });
+  if (!lessons.length) {
+    await send(chat, "Sizga hali dars biriktirilmagan.");
+  } else if (lessons.length === 1) {
+    await announceTime(chat, lessons[0].id, time);
+  } else {
+    await send(chat, `Qaysi dars soat ${time} da bo'ladi?`, {
+      inline_keyboard: lessons.map((l: Any) => [{
+        text: `${l.group}: ${l.title}${l.time ? ` (hozir ${l.time})` : ""}`,
+        callback_data: `t:${l.id}:${time.replace(":", "")}`,
+      }]),
+    });
+  }
+}
+
+async function announceTime(chat: number, lesson: string, time: string) {
+  const r = await rpc("bot_set_time", { p_chat: chat, p_lesson_id: lesson, p_time: time });
+  const markup = {
+    inline_keyboard: [[
+      { text: BTN.came, callback_data: `n:${r.lessonId}:${r.date}` },
+      { text: BTN.absent, callback_data: `a:${r.lessonId}:${r.date}` },
+    ]],
+  };
+  const results = await Promise.all(r.chats.map((c: number) =>
+    send(c, `<b>Bugungi dars soat ${r.time} da</b>\n${esc(r.title)}, ${esc(r.group)}\n\nDarsga kirganda "Keldim"ni bosing. Kira olmasangiz, "Kira olmayman"ni bosing.`, markup)
+      .catch(() => ({ ok: false }))
+  ));
+  const ok = results.filter((x) => x.ok).length;
+  const rest = r.students - ok;
+  await send(chat, `${esc(r.group)}, ${esc(r.title)}: soat ${r.time}.\nXabar ${ok} nafar talabaga yuborildi.${rest ? `\n${rest} nafari hali botga ulanmagan.` : ""}`);
+}
+
+async function teacherToday(chat: number) {
+  const lessons = (await rpc("bot_teacher_lessons", { p_chat: chat })).filter((l: Any) => l.time);
+  if (!lessons.length) {
+    await send(chat, "Bugun dars yo'q. Dars belgilash uchun: <code>/soat 15:30</code>");
+  } else if (lessons.length === 1) {
+    await showAttendance(chat, lessons[0].id);
+  } else {
+    await send(chat, "Qaysi dars?", {
+      inline_keyboard: lessons.map((l: Any) => [{ text: `${l.time} ${l.group}: ${l.title}`, callback_data: `l:${l.id}` }]),
+    });
+  }
+}
+
+async function showAttendance(chat: number, lesson: string) {
+  const r = await rpc("bot_attendance", { p_chat: chat, p_lesson_id: lesson });
+  const pending = r.students.filter((s: Any) => !s.status && s.requestId);
+  const silent = r.students.filter((s: Any) => !s.status && !s.requestId);
+  const lines = r.students.map((s: Any, i: number) =>
+    `${i + 1}. ${esc(s.name)}: ${s.status ? `<b>${STATUS_LABEL[s.status]}</b>` : s.requestId ? "javobingizni kutmoqda" : "belgi yo'q"}`
+  );
+  await send(
+    chat,
+    `<b>${esc(r.group)}, ${esc(r.title)}</b>, soat ${r.time}\n\n${lines.join("\n") || "Guruhda talaba yo'q."}`,
+    r.open && silent.length
+      ? { inline_keyboard: [[{ text: `Belgi yubormagan ${silent.length} nafarni "Sababsiz" qilish`, callback_data: `r:${lesson}` }]] }
+      : undefined,
+  );
+  for (const s of pending) await send(chat, requestText(s), decisionButtons(s.requestId, s.kind));
+}
+
+async function teacherReport(chat: number) {
+  const groups = await rpc("bot_group_report", { p_chat: chat });
+  if (!groups.length) {
+    await send(chat, "Sizga hali dars biriktirilmagan.");
+    return;
+  }
+  for (const g of groups) {
+    const held = g.rows.some((r: Any) => r.total > 0);
+    const lines = g.rows.map((r: Any, i: number) => {
+      const missed = r.excused + r.absent;
+      return `${i + 1}. ${esc(r.name)}: ${missed ? `<b>${missed}</b> ta qoldirgan, ${r.excused} tasi sababli` : "qoldirmagan"} (jami ${r.total})`;
+    });
+    await send(chat, `<b>${esc(g.group)}, ${TYPE_LABEL[g.type]}</b>, ${currentMonth()}\n\n${!g.rows.length ? "Guruhda talaba yo'q." : held ? lines.join("\n") : "Bu oyda hali davomat yozilmagan."}`);
+  }
+}
+
+// ==================== XABARLAR ====================
+async function onMessage(msg: Any) {
+  const chat = msg.chat.id;
+  if (msg.chat.type !== "private") return;
+  const text = (msg.text ?? "").trim();
+  const { user, state } = await rpc("bot_get_chat", { p_chat: chat });
+
+  const cmdMatch = text.match(/^\/([a-z]+)(?:@\w+)?(?:\s+(.*))?$/is);
+  const cmd = cmdMatch ? cmdMatch[1].toLowerCase() : "";
+  const arg = cmdMatch?.[2] ?? "";
+
+  if (!user) {
+    if (cmd || !state.step) return askLogin(chat, "Assalomu alaykum! Bu davomat boti.\n\n");
+    if (!text) return askLogin(chat);
+    if (state.step === "login") {
+      await rpc("bot_set_state", { p_chat: chat, p_state: { step: "password", login: text.slice(0, 60) } });
+      await send(chat, "Endi <b>parolingizni</b> yozing. Xabaringiz darhol o'chiriladi.");
+      return;
+    }
+    return finishLogin(chat, state.login ?? "", msg.text, msg.message_id);
+  }
+
+  if (cmd === "chiqish") {
+    await rpc("bot_logout", { p_chat: chat });
+    await send(chat, "Botdan chiqdingiz. Qayta kirish uchun /start ni bosing.", { remove_keyboard: true });
+    return;
+  }
+
+  const isMenu = Object.values(BTN).includes(text);
+  if (state.step === "reason") {
+    if (!cmd && !isMenu) {
+      if (text.length < 3) {
+        await send(chat, "Sababini matn bilan yozing. Bekor qilish: /bekor");
+        return;
+      }
+      await submitRequest(chat, { p_lesson_id: state.lesson, p_date: state.date, p_kind: "absent", p_reason: text });
+      return;
+    }
+    await rpc("bot_set_state", { p_chat: chat, p_state: {} });
+    if (cmd === "bekor") {
+      await send(chat, "Bekor qilindi.", MENU.student);
+      return;
+    }
+  }
+
+  if (user.role === "student") {
+    if (text === BTN.came) return studentCame(chat, null, null);
+    if (text === BTN.absent) return studentAbsent(chat, null, null);
+    if (text === BTN.mine || cmd === "hisobim") return studentReport(chat);
+  } else {
+    if (cmd === "soat") return teacherTime(chat, arg);
+    if (text === BTN.time) return teacherTime(chat, "");
+    if (text === BTN.today || cmd === "davomat") return teacherToday(chat);
+    if (text === BTN.report || cmd === "hisobot") return teacherReport(chat);
+  }
+  await send(chat, helpText(user.role), MENU[user.role]);
+}
+
+async function onCallback(cb: Any) {
+  const chat = cb.message?.chat?.id;
+  if (!chat) return;
+  const [action, id, extra] = String(cb.data ?? "").split(":");
+  const date = extra?.length === 8 ? `${extra.slice(0, 4)}-${extra.slice(4, 6)}-${extra.slice(6)}` : null;
+  const messageId = cb.message.message_id;
+  const replaceText = (text: string) => tg("editMessageText", { chat_id: chat, message_id: messageId, text, parse_mode: "HTML" });
+
+  if (action === "n") return studentCame(chat, id, date);
+  if (action === "a") return studentAbsent(chat, id, date);
+  if (action === "t") {
+    await tg("editMessageReplyMarkup", { chat_id: chat, message_id: messageId });
+    return announceTime(chat, id, `${extra.slice(0, 2)}:${extra.slice(2)}`);
+  }
+  if (action === "l") return showAttendance(chat, id);
+  if (action === "r") {
+    const r = await rpc("bot_mark_rest", { p_chat: chat, p_lesson_id: id });
+    await tg("editMessageReplyMarkup", { chat_id: chat, message_id: messageId });
+    await Promise.allSettled(r.chats.map((c: number) =>
+      send(c, `${esc(r.title)}, soat ${r.time}: belgi yubormaganingiz uchun davomatga <b>Sababsiz</b> yozildi. Xato bo'lsa, ustozga ayting.`)
+    ));
+    await send(chat, `${r.count} nafar talaba "Sababsiz" deb yozildi.`);
+    return;
+  }
+  if (action === "y" || action === "x") {
+    let r: Any;
+    try {
+      r = await rpc("bot_decide", { p_chat: chat, p_request_id: Number(id), p_ok: action === "y" });
+    } catch (e) {
+      if (e instanceof UserError) await tg("editMessageReplyMarkup", { chat_id: chat, message_id: messageId });
+      throw e;
+    }
+    await replaceText(`${esc(cb.message.text)}\n\nJavob: <b>${STATUS_LABEL[r.status]}</b>`);
+    if (r.chat) {
+      const head = `${esc(r.title)}, soat ${r.time}`;
+      await send(r.chat, action === "y"
+        ? `Davomatingiz tasdiqlandi: <b>${STATUS_LABEL[r.status]}</b>\n${head}`
+        : `Ustoz ${r.kind === "came" ? "belgingizni tasdiqlamadi" : "sababni qabul qilmadi"}. Davomatga <b>Sababsiz</b> yozildi.\n${head}`);
+    }
+  }
+}
+
+// Webhook va buyruqlar ro'yxatini o'rnatadi. Necha marta chaqirilsa ham natija bir xil.
+async function setup() {
+  const me = await tg("getMe", {});
+  if (!me.ok) return { ok: false, xato: "TELEGRAM_BOT_TOKEN noto'g'ri" };
+  const hook = await tg("setWebhook", {
+    url: FUNCTION_URL,
+    secret_token: await webhookSecret(),
+    allowed_updates: ["message", "callback_query"],
+  });
+  await tg("setMyCommands", {
+    commands: [
+      { command: "start", description: "Botga kirish" },
+      { command: "soat", description: "Ustoz: bugungi dars soati, masalan /soat 15:30" },
+      { command: "davomat", description: "Ustoz: bugungi davomat" },
+      { command: "hisobot", description: "Ustoz: guruhning oylik hisobi" },
+      { command: "hisobim", description: "Talaba: shu oydagi hisobim" },
+      { command: "chiqish", description: "Botdan chiqish" },
+    ],
+  });
+  return { ok: hook.ok, bot: `@${me.result.username}` };
+}
+
+Deno.serve(async (req) => {
+  if (!TOKEN) return Response.json({ ok: false, xato: "TELEGRAM_BOT_TOKEN topilmadi" }, { status: 500 });
+  if (req.method === "GET") return Response.json(await setup());
+  if (req.headers.get("X-Telegram-Bot-Api-Secret-Token") !== await webhookSecret()) return new Response("Forbidden", { status: 403 });
+
+  const update: Any = await req.json().catch(() => ({}));
+  const chat = update.message?.chat?.id ?? update.callback_query?.message?.chat?.id;
+  try {
+    if (update.callback_query) {
+      // Tugmadagi "yuklanmoqda" belgisi darhol yo'qolsin
+      await tg("answerCallbackQuery", { callback_query_id: update.callback_query.id });
+      await onCallback(update.callback_query);
+    } else if (update.message) {
+      await onMessage(update.message);
+    }
+  } catch (e) {
+    if (!(e instanceof UserError)) console.error(e);
+    if (chat) await send(chat, e instanceof UserError ? esc(e.message) : "Xatolik yuz berdi. Birozdan keyin qayta urinib ko'ring.").catch(() => {});
+  }
+  // Xato bo'lsa ham 200: aks holda Telegram bir xabarni qayta-qayta yuboradi
+  return new Response("ok");
+});

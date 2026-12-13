@@ -9,6 +9,7 @@ O'quv markazi va guruhlar uchun **Admin**, **Ustoz** va **Talaba** kabinetlariga
 - `app.js` — ilova mantiqi (Supabase va mahalliy demo rejimni qo'llab-quvvatlaydi)
 - `supabase/schema.sql` — jadvallar, himoya (RLS) va server funksiyalari + bitta admin hisobi
 - `supabase/demo_data.sql` — *ixtiyoriy* sinov ma'lumotlari (guruhlar, ustozlar, talabalar)
+- `supabase/bot.sql` va `supabase/functions/telegram-bot/index.ts` — Telegram bot (token kodda emas, Supabase Edge Functions Secrets ichida: `TELEGRAM_BOT_TOKEN`)
 
 ## Davomat va vazifa qoidalari
 - Davomat dars boshlanganidan keyin **40 daqiqagacha** belgilanadi, keyin yopiladi. Muddat serverda tekshiriladi: `_attendance_deadline` (schema.sql) va `ATTENDANCE_WINDOW_MIN` (app.js) bir xil bo'lishi kerak.
