@@ -1531,16 +1531,20 @@
   }
 
   // ==================== TEACHER VIEWS ====================
+  // Ma'ruza/seminar bo'limi hali tanlanmagan bo'lsa, bugungi dars turidan boshlanadi
+  function ensureLessonType(lessons) {
+    if (ui.teacherLessonType) return;
+    const today = getTodayISO();
+    ui.teacherLessonType = getLessonType(lessons.find((l) => getEffectiveTime(l, today).hasLesson) || lessons[0]);
+  }
+
   function ensureTeacherSelections(teacher) {
     const lessons = getTeacherLessons(teacher.id);
     if (lessons.length === 0) return lessons;
     if (!lessons.some((l) => l.id === ui.teacherScheduleLessonId)) {
       ui.teacherScheduleLessonId = lessons[0].id;
     }
-    if (!ui.teacherLessonType) {
-      const today = getTodayISO();
-      ui.teacherLessonType = getLessonType(lessons.find((l) => getEffectiveTime(l, today).hasLesson) || lessons[0]);
-    }
+    ensureLessonType(lessons);
     return lessons;
   }
 
@@ -1694,16 +1698,22 @@
     const students = getStudentsByGroup(lesson.groupId);
     const records = {};
     students.forEach((s) => {
-      records[s.id] = existing?.records?.[s.id] || "Keldi";
+      // Davomatdan keyin guruhga qo'shilgan talaba belgilanmagan holda qoladi
+      const status = existing ? existing.records?.[s.id] : "Keldi";
+      if (status) records[s.id] = status;
     });
     ui.teacherDraftRecords = records;
   }
 
-  function renderTeacherAttendance(teacher) {
-    const allLessons = ensureTeacherSelections(teacher);
+  // Ustoz va admin uchun umumiy sahifa. Admin barcha darslarni ko'radi va yopilgan davomatni ham tuzatadi.
+  function renderAttendancePage(user) {
+    const isAdmin = user.role === "admin";
+    const allLessons = isAdmin ? db.lessons : ensureTeacherSelections(user);
     if (allLessons.length === 0) {
-      return `<div class="card"><div class="empty-state">Sizga dars biriktirilmagan.</div></div>`;
+      return `<div class="card"><div class="empty-state">${isAdmin ? "Hali dars qo'shilmagan." : "Sizga dars biriktirilmagan."}</div></div>`;
     }
+    ensureLessonType(allLessons);
+    const pageTitle = isAdmin ? "Davomatni tuzatish" : "Davomat belgilash";
 
     const dateStr = ui.teacherAttendanceDate || getTodayISO();
     const typeName = lessonTypeLabel(ui.teacherLessonType);
@@ -1717,9 +1727,9 @@
     if (!lesson) {
       return `
         <div class="card">
-          <div class="card-header"><div class="card-title">Davomat belgilash</div></div>
+          <div class="card-header"><div class="card-title">${pageTitle}</div></div>
           ${renderLessonTypeTabs("teacherLessonType")}
-          <div class="empty-state">Sizda ${typeName.toLowerCase()} darsi yo'q.</div>
+          <div class="empty-state">${isAdmin ? "" : "Sizda "}${typeName.toLowerCase()} darsi yo'q.</div>
         </div>
       `;
     }
@@ -1728,13 +1738,25 @@
     const students = getStudentsByGroup(lesson.groupId);
     const existing = db.attendance[getAttendanceKey(lesson.id, dateStr)];
     const win = getAttendanceWindow(lesson, dateStr);
-    const canEdit = win.open && (!existing || ui.teacherAttendanceEditing);
+    const lessonTime = win.time || (existing ? existing.time : "");
+    const adminMayEdit = isAdmin && Boolean(lessonTime) && Date.now() >= lessonStartMs(dateStr, lessonTime);
+    const canEdit = (isAdmin ? adminMayEdit : win.open) && (!existing || ui.teacherAttendanceEditing);
     const closesAt = win.hasLesson ? formatClock(win.deadlineMs) : "";
 
     let notice = "";
     if (!win.hasLesson && !existing) {
       const next = findNextLessonDay(lesson, dateStr, false);
-      notice = `<div class="alert alert-warning">Bu kuni dars yo'q.${next ? ` Keyingi dars: ${escapeHtml(formatUzShortDate(next.dateStr))}, soat ${escapeHtml(next.time)}.` : ""} Qo'shimcha dars bo'lsa, avval uni "Bugungi darslar" bo'limida jadvalga qo'shing.</div>`;
+      notice = `<div class="alert alert-warning">Bu kuni dars yo'q.${next ? ` Keyingi dars: ${escapeHtml(formatUzShortDate(next.dateStr))}, soat ${escapeHtml(next.time)}.` : ""} Qo'shimcha dars bo'lsa, avval uni "${isAdmin ? "Guruhlar va jadval" : "Bugungi darslar"}" bo'limida jadvalga qo'shing.</div>`;
+    } else if (isAdmin) {
+      if (!adminMayEdit) {
+        notice = `<div class="alert alert-warning">Dars hali boshlanmagan. Soat ${escapeHtml(lessonTime)} da boshlanadi.</div>`;
+      } else if (!existing) {
+        notice = `<div class="alert alert-warning">${win.open ? `Ustoz hali davomat qilmagan. Uning vaqti soat ${closesAt} gacha.` : "Ustoz davomat qilmagan."} Uni siz kiritishingiz mumkin.</div>`;
+      } else if (canEdit) {
+        notice = `<div class="alert alert-warning">O'zgartirgandan keyin "Davomatni saqlash"ni bosing.</div>`;
+      } else {
+        notice = `<div class="alert alert-info"><span>Davomat saqlangan. Xato bo'lsa, tuzatishingiz mumkin.</span><button type="button" id="edit-attendance-btn" class="btn btn-secondary btn-sm">Tuzatish</button></div>`;
+      }
     } else if (!win.open) {
       notice = existing
         ? `<div class="alert alert-info">Davomat saqlangan va yopilgan. Uni endi o'zgartirib bo'lmaydi.</div>`
@@ -1746,11 +1768,11 @@
     }
 
     return `
-      <div class="card" data-attendance-open="${win.open}">
+      <div class="card" data-attendance-open="${win.open && !isAdmin}">
         <div class="card-header">
           <div>
-            <div class="card-title">Davomat belgilash: ${typeName}</div>
-            <div class="card-subtitle">Ma'ruza va seminar davomati alohida yuritiladi. Dars soati jadvaldan olinadi.</div>
+            <div class="card-title">${pageTitle}: ${typeName}</div>
+            <div class="card-subtitle">${isAdmin ? "Yopilgan davomatni tuzatish yoki ustoz unutganini kiritish" : "Ma'ruza va seminar davomati alohida yuritiladi. Dars soati jadvaldan olinadi."}</div>
           </div>
           ${existing ? `<span class="badge badge-success">Saqlangan</span>` : `<span class="badge badge-warning">Saqlanmagan</span>`}
         </div>
@@ -1775,7 +1797,7 @@
             </div>
             <div class="field">
               <label for="att-time-view">Dars soati</label>
-              <input id="att-time-view" class="input" type="text" value="${escapeHtml(win.time || (existing ? existing.time : "—"))}" readonly />
+              <input id="att-time-view" class="input" type="text" value="${escapeHtml(lessonTime || "—")}" readonly />
             </div>
           </div>
 
@@ -1804,7 +1826,7 @@
               </thead>
               <tbody>
                 ${students.map((st, idx) => {
-                  const currentStatus = ui.teacherDraftRecords[st.id] || "Keldi";
+                  const currentStatus = ui.teacherDraftRecords[st.id];
                   const savedStatus = existing ? existing.records[st.id] : "";
                   const savedOpt = STATUS_OPTIONS.find((o) => o.value === savedStatus);
                   return `
@@ -2224,7 +2246,7 @@
   }
 
   function renderTeacherDashboard(teacher) {
-    if (ui.teacherTab === "attendance") return renderTeacherAttendance(teacher);
+    if (ui.teacherTab === "attendance") return renderAttendancePage(teacher);
     if (ui.teacherTab === "report") return renderTeacherReport(teacher);
     if (ui.teacherTab === "homework") return renderTeacherHomework(teacher);
     if (ui.teacherTab === "groups" && teacher.canManageGroups) return renderTeacherGroups(teacher);
@@ -2540,6 +2562,7 @@
 
   function renderAdminDashboard(admin) {
     if (ui.adminTab === "schedule") return renderAdminScheduleAndGroups();
+    if (ui.adminTab === "attendance") return renderAttendancePage(admin);
     return renderAdminUsers(admin);
   }
 
@@ -2565,7 +2588,8 @@
     }
     return [
       { id: "users", label: "Foydalanuvchilar", tabKey: "adminTab" },
-      { id: "schedule", label: "Guruhlar va jadval", tabKey: "adminTab" }
+      { id: "schedule", label: "Guruhlar va jadval", tabKey: "adminTab" },
+      { id: "attendance", label: "Davomatni tuzatish", tabKey: "adminTab" }
     ];
   }
 
@@ -3216,6 +3240,89 @@
     }
   }
 
+  function bindAttendanceEvents(user) {
+    const isAdmin = user.role === "admin";
+    const attLesson = document.getElementById("att-lesson-select");
+    if (attLesson) {
+      attLesson.addEventListener("change", (e) => {
+        ui.teacherAttendanceLessonId = e.target.value;
+        ui.teacherDraftKey = "";
+        render();
+      });
+    }
+    const attDate = document.getElementById("att-date-input");
+    if (attDate) {
+      attDate.addEventListener("change", (e) => {
+        ui.teacherAttendanceDate = e.target.value || getTodayISO();
+        ui.teacherDraftKey = "";
+        render();
+      });
+    }
+    const editAttBtn = document.getElementById("edit-attendance-btn");
+    if (editAttBtn) {
+      editAttBtn.addEventListener("click", () => {
+        ui.teacherAttendanceEditing = true;
+        render();
+      });
+    }
+    document.querySelectorAll("[data-student-status]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const studentId = btn.dataset.studentStatus;
+        const statusVal = btn.dataset.statusValue;
+        ui.teacherDraftRecords[studentId] = statusVal;
+        render();
+      });
+    });
+    const markAllBtn = document.getElementById("mark-all-present-btn");
+    if (markAllBtn) {
+      markAllBtn.addEventListener("click", () => {
+        const lesson = db.lessons.find((l) => l.id === ui.teacherAttendanceLessonId);
+        getStudentsByGroup(lesson.groupId).forEach((s) => {
+          ui.teacherDraftRecords[s.id] = "Keldi";
+        });
+        render();
+      });
+    }
+    const saveAttBtn = document.getElementById("save-attendance-btn");
+    if (saveAttBtn) {
+      saveAttBtn.addEventListener("click", async () => {
+        const lesson = db.lessons.find((l) => l.id === ui.teacherAttendanceLessonId);
+        if (!lesson) return;
+        const dateStr = ui.teacherAttendanceDate || getTodayISO();
+        const win = getAttendanceWindow(lesson, dateStr);
+        if (!isAdmin && !win.open) {
+          showToast("Davomat vaqti tugagan.", "error");
+          render();
+          return;
+        }
+        const records = { ...ui.teacherDraftRecords };
+        const key = getAttendanceKey(lesson.id, dateStr);
+        const timeStr = win.time || (db.attendance[key] ? db.attendance[key].time : "");
+        const ok = await mutate(
+          isAdmin ? "rpc_admin_save_attendance" : "rpc_teacher_save_attendance",
+          { p_lesson_id: lesson.id, p_date: dateStr, p_records: records, ...(isAdmin ? {} : { p_time: timeStr }) },
+          `${formatUzDate(dateStr)} (${timeStr}) davomati saqlandi.`,
+          () => {
+            db.attendance[key] = {
+              lessonId: lesson.id,
+              date: dateStr,
+              time: timeStr,
+              teacherId: lesson.teacherId,
+              updatedAt: new Date().toISOString(),
+              records
+            };
+            return null;
+          }
+        );
+        // Saqlangach ro'yxat faqat ko'rish holatiga o'tadi
+        if (ok) {
+          ui.teacherDraftKey = "";
+          render();
+        }
+      });
+    }
+  }
+
   function bindTeacherEvents(teacher) {
     bindTeacherGroupEvents(teacher);
     bindTeacherHomeworkEvents(teacher);
@@ -3311,83 +3418,7 @@
       });
     });
 
-    // Attendance tab
-    const attLesson = document.getElementById("att-lesson-select");
-    if (attLesson) {
-      attLesson.addEventListener("change", (e) => {
-        ui.teacherAttendanceLessonId = e.target.value;
-        ui.teacherDraftKey = "";
-        render();
-      });
-    }
-    const attDate = document.getElementById("att-date-input");
-    if (attDate) {
-      attDate.addEventListener("change", (e) => {
-        ui.teacherAttendanceDate = e.target.value || getTodayISO();
-        ui.teacherDraftKey = "";
-        render();
-      });
-    }
-    const editAttBtn = document.getElementById("edit-attendance-btn");
-    if (editAttBtn) {
-      editAttBtn.addEventListener("click", () => {
-        ui.teacherAttendanceEditing = true;
-        render();
-      });
-    }
-    document.querySelectorAll("[data-student-status]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const studentId = btn.dataset.studentStatus;
-        const statusVal = btn.dataset.statusValue;
-        ui.teacherDraftRecords[studentId] = statusVal;
-        render();
-      });
-    });
-    const markAllBtn = document.getElementById("mark-all-present-btn");
-    if (markAllBtn) {
-      markAllBtn.addEventListener("click", () => {
-        Object.keys(ui.teacherDraftRecords).forEach((sid) => {
-          ui.teacherDraftRecords[sid] = "Keldi";
-        });
-        render();
-      });
-    }
-    const saveAttBtn = document.getElementById("save-attendance-btn");
-    if (saveAttBtn) {
-      saveAttBtn.addEventListener("click", async () => {
-        const lesson = db.lessons.find((l) => l.id === ui.teacherAttendanceLessonId);
-        if (!lesson) return;
-        const dateStr = ui.teacherAttendanceDate || getTodayISO();
-        const win = getAttendanceWindow(lesson, dateStr);
-        if (!win.open) {
-          showToast("Davomat vaqti tugagan.", "error");
-          render();
-          return;
-        }
-        const records = { ...ui.teacherDraftRecords };
-        const ok = await mutate(
-          "rpc_teacher_save_attendance",
-          { p_lesson_id: lesson.id, p_date: dateStr, p_time: win.time, p_records: records },
-          `${formatUzDate(dateStr)} (${win.time}) davomati saqlandi.`,
-          () => {
-            db.attendance[getAttendanceKey(lesson.id, dateStr)] = {
-              lessonId: lesson.id,
-              date: dateStr,
-              time: win.time,
-              teacherId: teacher.id,
-              updatedAt: new Date().toISOString(),
-              records
-            };
-            return null;
-          }
-        );
-        // Saqlangach ro'yxat faqat ko'rish holatiga o'tadi
-        if (ok) {
-          ui.teacherDraftKey = "";
-          render();
-        }
-      });
-    }
+    bindAttendanceEvents(teacher);
 
     // Report tab
     const repLesson = document.getElementById("rep-lesson-select");
@@ -3407,6 +3438,7 @@
   }
 
   function bindAdminEvents(admin) {
+    bindAttendanceEvents(admin);
     // Users tab
     const newRoleSelect = document.getElementById("new-user-role");
     const newGroupWrap = document.getElementById("new-user-group-wrap");

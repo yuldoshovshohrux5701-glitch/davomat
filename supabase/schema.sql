@@ -794,6 +794,32 @@ BEGIN
 END;
 $$;
 
+-- Davomatni yozish (ruxsat va muddat chaqiruvchi funksiyada tekshiriladi)
+CREATE OR REPLACE FUNCTION public._store_attendance(p_lesson public.lessons, p_date DATE, p_time TEXT, p_records JSONB)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_session_id TEXT := p_lesson.id || '__' || to_char(p_date, 'YYYY-MM-DD');
+BEGIN
+  INSERT INTO public.attendance_sessions (id, lesson_id, att_date, lesson_time, teacher_id, updated_at)
+  VALUES (v_session_id, p_lesson.id, p_date, p_time, p_lesson.teacher_id, NOW())
+  ON CONFLICT (lesson_id, att_date) DO UPDATE
+    SET lesson_time = EXCLUDED.lesson_time,
+        teacher_id = EXCLUDED.teacher_id,
+        updated_at = NOW();
+
+  INSERT INTO public.attendance_records (session_id, student_id, status)
+  SELECT v_session_id, r.key, r.value
+  FROM jsonb_each_text(p_records) AS r
+  JOIN public.app_users u ON u.id = r.key AND u.role = 'student' AND u.group_id = p_lesson.group_id
+  WHERE r.value IN ('Keldi', 'Kelmadi', 'Sababli')
+  ON CONFLICT (session_id, student_id) DO UPDATE SET status = EXCLUDED.status;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION public.rpc_teacher_save_attendance(
   p_token TEXT,
   p_lesson_id TEXT,
@@ -809,7 +835,6 @@ AS $$
 DECLARE
   v_caller public.app_users;
   v_lesson public.lessons;
-  v_session_id TEXT;
   v_time TEXT;
 BEGIN
   v_caller := public._require_role(p_token, 'teacher');
@@ -836,21 +861,7 @@ BEGIN
     RAISE EXCEPTION 'Davomat yopilgan: u faqat dars boshlanganidan keyin 40 daqiqa ichida belgilanadi.' USING ERRCODE = '22023';
   END IF;
 
-  v_session_id := p_lesson_id || '__' || to_char(p_date, 'YYYY-MM-DD');
-
-  INSERT INTO public.attendance_sessions (id, lesson_id, att_date, lesson_time, teacher_id, updated_at)
-  VALUES (v_session_id, p_lesson_id, p_date, v_time, v_caller.id, NOW())
-  ON CONFLICT (lesson_id, att_date) DO UPDATE
-    SET lesson_time = EXCLUDED.lesson_time,
-        teacher_id = EXCLUDED.teacher_id,
-        updated_at = NOW();
-
-  INSERT INTO public.attendance_records (session_id, student_id, status)
-  SELECT v_session_id, r.key, r.value
-  FROM jsonb_each_text(p_records) AS r
-  JOIN public.app_users u ON u.id = r.key AND u.role = 'student' AND u.group_id = v_lesson.group_id
-  WHERE r.value IN ('Keldi', 'Kelmadi', 'Sababli')
-  ON CONFLICT (session_id, student_id) DO UPDATE SET status = EXCLUDED.status;
+  PERFORM public._store_attendance(v_lesson, p_date, v_time, p_records);
   -- Yangilangan ma'lumotlarni darhol qaytarish (sayt qayta so'rov yubormaydi)
   RETURN public.rpc_get_bootstrap(p_token);
 END;
@@ -1461,6 +1472,53 @@ BEGIN
 END;
 $$;
 
+-- Admin yopilgan davomatni tuzatadi yoki unutilganini kiritadi (40 daqiqalik muddat adminga taalluqli emas)
+CREATE OR REPLACE FUNCTION public.rpc_admin_save_attendance(
+  p_token TEXT,
+  p_lesson_id TEXT,
+  p_date DATE,
+  p_records JSONB
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_caller public.app_users;
+  v_lesson public.lessons;
+  v_time TEXT;
+BEGIN
+  v_caller := public._require_role(p_token, 'admin');
+
+  SELECT * INTO v_lesson FROM public.lessons WHERE id = p_lesson_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Dars topilmadi' USING ERRCODE = '22023';
+  END IF;
+  IF p_date IS NULL THEN
+    RAISE EXCEPTION 'Sana ko''rsatilmagan' USING ERRCODE = '22023';
+  END IF;
+  IF p_records IS NULL OR jsonb_typeof(p_records) <> 'object' THEN
+    RAISE EXCEPTION 'Davomat ma''lumotlari noto''g''ri' USING ERRCODE = '22023';
+  END IF;
+
+  -- Jadval keyin o'zgargan bo'lsa ham, avval saqlangan davomatni tuzatish mumkin
+  v_time := COALESCE(
+    public._attendance_time(v_lesson, p_date),
+    (SELECT s.lesson_time FROM public.attendance_sessions s WHERE s.lesson_id = p_lesson_id AND s.att_date = p_date)
+  );
+  IF v_time IS NULL THEN
+    RAISE EXCEPTION 'Bu kuni jadvalda dars yo''q. Avval dars jadvaliga qo''shing.' USING ERRCODE = '22023';
+  END IF;
+  IF NOW() < (p_date + v_time::time) AT TIME ZONE 'Asia/Tashkent' THEN
+    RAISE EXCEPTION 'Dars hali boshlanmagan.' USING ERRCODE = '22023';
+  END IF;
+
+  PERFORM public._store_attendance(v_lesson, p_date, v_time, p_records);
+  RETURN public.rpc_get_bootstrap(p_token);
+END;
+$$;
+
 -- 7b. Uy vazifalari (ustoz)
 CREATE OR REPLACE FUNCTION public.rpc_teacher_create_assignment(
   p_token TEXT,
@@ -1569,6 +1627,7 @@ REVOKE EXECUTE ON FUNCTION public._lesson_scheduled_time(public.lessons, DATE) F
 REVOKE EXECUTE ON FUNCTION public._schedule_first_time(JSONB) FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public._attendance_time(public.lessons, DATE) FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public._attendance_deadline(DATE, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public._store_attendance(public.lessons, DATE, TEXT, JSONB) FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public._validate_lesson_type(TEXT, TEXT) FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION public.rpc_login(TEXT, TEXT) TO anon, authenticated;
@@ -1594,6 +1653,7 @@ GRANT EXECUTE ON FUNCTION public.rpc_admin_update_threshold(TEXT, INTEGER) TO an
 GRANT EXECUTE ON FUNCTION public.rpc_admin_create_lesson(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB, DATE, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_admin_update_lesson(TEXT, TEXT, TEXT, TEXT, DATE, TEXT, JSONB, DATE, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_admin_delete_lesson(TEXT, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rpc_admin_save_attendance(TEXT, TEXT, DATE, JSONB) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_teacher_create_assignment(TEXT, TEXT, TEXT, TEXT, DATE) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_teacher_save_assignment_results(TEXT, TEXT, JSONB) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_teacher_delete_assignment(TEXT, TEXT) TO anon, authenticated;
