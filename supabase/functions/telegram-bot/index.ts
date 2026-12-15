@@ -19,7 +19,7 @@ const BTN = { came: "Keldim", absent: "Kira olmayman", mine: "Hisobim", today: "
 const MENU: Record<string, unknown> = {
   student: { keyboard: [[BTN.came, BTN.absent], [BTN.mine, BTN.admin]], resize_keyboard: true },
   teacher: { keyboard: [[BTN.today, BTN.time], [BTN.report, BTN.msg], [BTN.admin]], resize_keyboard: true },
-  admin: { remove_keyboard: true },
+  admin: { keyboard: [[BTN.today, BTN.time], [BTN.report, BTN.msg]], resize_keyboard: true },
 };
 
 // deno-lint-ignore no-explicit-any
@@ -172,7 +172,16 @@ const ADMIN = { command: "admin", description: "Adminga murojaat" };
 const LOGOUT = { command: "chiqish", description: "Botdan chiqish" };
 const FILE = { command: "fayl", description: "Excel hisobot (o'tgan oy: /fayl otgan)" };
 const COMMANDS: Record<string, { command: string; description: string }[]> = {
-  admin: [START, FILE, { command: "kanal", description: "Hisobot kanalini ulash" }, LOGOUT],
+  admin: [
+    START,
+    { command: "soat", description: "Bugungi dars soati, masalan /soat 15:30" },
+    { command: "davomat", description: "Bugungi davomat" },
+    { command: "hisobot", description: "Guruhning oylik hisobi" },
+    { command: "xabar", description: "Talabalarga umumiy xabar" },
+    FILE,
+    { command: "kanal", description: "Hisobot kanalini ulash" },
+    LOGOUT,
+  ],
   teacher: [
     START,
     { command: "soat", description: "Bugungi dars soati, masalan /soat 15:30" },
@@ -216,7 +225,7 @@ async function finishLogin(chat: number, login: string, password: string, messag
 
 function helpText(role: string) {
   if (role === "admin") {
-    return "Ustoz va talabalarning murojaatlari shu yerga keladi. Javob berish uchun xabar ostidagi <b>Javob yozish</b> ni bosing.\n\nDars va jadvalni saytda boshqarasiz.\n/fayl — shu oyning Excel hisoboti\n/kanal — oylik hisobot kanalini ulash\n/chiqish — botdan chiqish";
+    return "<b>Buyruqlar</b>\n/soat 15:30 — dars soatini belgilash\n/davomat — bugungi davomat\n/hisobot — oylik hisob\n/xabar — talabalarga umumiy xabar\n\nUstoz va talabalarning murojaatlari shu yerga keladi. Javob berish uchun xabar ostidagi <b>Javob yozish</b> ni bosing.\n\nDars va jadvalni saytda boshqarasiz.\n/fayl — shu oyning Excel hisoboti\n/kanal — oylik hisobot kanalini ulash\n/chiqish — botdan chiqish";
   }
   return role === "teacher"
     ? "<b>Buyruqlar</b>\n/soat 15:30 — bugungi dars soatini talabalarga yuborish\n/davomat — bugungi ro'yxat va javob kutayotganlar\n/hisobot — guruh bo'yicha oylik hisob\n/xabar — talabalarga umumiy xabar\n/fayl — Excel hisobot\n/admin — adminga murojaat\n/chiqish — botdan chiqish"
@@ -292,6 +301,7 @@ async function announceTime(chat: number, lesson: string, time: string) {
   ));
   const ok = results.filter((x) => x.ok).length;
   const rest = r.students - ok;
+  if (r.teacherChat) await send(r.teacherChat, `🔄 Admin bugungi dars soatini o'zgartirdi: <b>${r.time}</b>\n${esc(r.title)}, ${esc(r.group)}`).catch(() => {});
   await send(chat, `${esc(r.group)}, ${esc(r.title)}: soat ${r.time}.\nXabar ${ok} nafar talabaga yuborildi.${rest ? `\n${rest} nafari hali botga ulanmagan.` : ""}`);
 }
 
@@ -359,7 +369,7 @@ async function teacherMessage(chat: number) {
     await send(chat, "Qaysi guruhga yozasiz?", {
       inline_keyboard: [
         ...groups.map((g: Any) => [{ text: g.name, callback_data: `g:${g.id}` }]),
-        [{ text: "Barcha guruhlarimga", callback_data: "g:all" }],
+        [{ text: "Barcha guruhlarga", callback_data: "g:all" }],
       ],
     });
   }
@@ -374,9 +384,9 @@ async function askBroadcast(chat: number, group: string) {
 async function sendBroadcast(chat: number, group: string, text: string) {
   const r = await rpc("bot_broadcast", { p_chat: chat, p_group_id: group === "all" ? null : group });
   await rpc("bot_set_state", { p_chat: chat, p_state: {} });
-  const ok = await deliver(r.chats, `<b>Ustoz ${esc(r.teacher)}:</b>\n${esc(text.slice(0, MAX_TEXT))}`);
+  const ok = await deliver(r.chats, `<b>${esc(r.from)}:</b>\n${esc(text.slice(0, MAX_TEXT))}`);
   const rest = r.students - ok;
-  await send(chat, `Xabar ${ok} nafar talabaga yuborildi.${rest ? `\n${rest} nafariga yetib bormadi: botga ulanmagan.` : ""}`, MENU.teacher);
+  await send(chat, `Xabar ${ok} nafar talabaga yuborildi.${rest ? `\n${rest} nafariga yetib bormadi: botga ulanmagan.` : ""}`, MENU[r.role]);
 }
 
 async function studentMessage(chat: number, text: string) {
@@ -518,7 +528,8 @@ async function onMessage(msg: Any) {
     if (text === BTN.absent) return studentAbsent(chat, null, null);
     if (text === BTN.mine || cmd === "hisobim") return studentReport(chat);
     if (isPlain) return studentMessage(chat, text);
-  } else if (user.role === "teacher") {
+  } else {
+    // ustoz va admin
     if (cmd === "soat") return teacherTime(chat, arg);
     if (text === BTN.time) return teacherTime(chat, "");
     if (text === BTN.today || cmd === "davomat") return teacherToday(chat);

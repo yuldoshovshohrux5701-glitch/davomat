@@ -57,7 +57,8 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Avval /start bosib, botga kiring.' USING ERRCODE = '28000';
   END IF;
-  IF v_user.role <> p_role THEN
+  -- admin ustozning hamma buyruqlarini ishlata oladi
+  IF v_user.role <> p_role AND NOT (v_user.role = 'admin' AND p_role = 'teacher') THEN
     RAISE EXCEPTION '%', CASE p_role WHEN 'teacher' THEN 'Bu buyruq faqat ustoz uchun.' ELSE 'Bu buyruq faqat talaba uchun.' END USING ERRCODE = '42501';
   END IF;
   RETURN v_user;
@@ -79,7 +80,8 @@ AS $$
 DECLARE
   v_lesson public.lessons;
 BEGIN
-  SELECT * INTO v_lesson FROM public.lessons WHERE id = p_lesson_id AND teacher_id = p_teacher_id;
+  SELECT * INTO v_lesson FROM public.lessons WHERE id = p_lesson_id
+    AND (teacher_id = p_teacher_id OR EXISTS (SELECT 1 FROM public.app_users WHERE id = p_teacher_id AND role = 'admin'));
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Dars topilmadi yoki sizga tegishli emas.' USING ERRCODE = '42501';
   END IF;
@@ -153,7 +155,7 @@ BEGIN
         SELECT l.id, l.group_id, l.lesson_type, l.subject, l.once_date, g.name AS grp,
                public._bot_title(l) AS title, public._attendance_time(l, public._bot_today()) AS t
         FROM public.lessons l JOIN public.groups g ON g.id = l.group_id
-        WHERE l.teacher_id = v_user.id
+        WHERE (v_user.role = 'admin' OR l.teacher_id = v_user.id)
       ) y
     ) x
     WHERE x.t IS NOT NULL OR x.rn = 1
@@ -193,6 +195,7 @@ BEGIN
   RETURN jsonb_build_object(
     'lessonId', p_lesson_id, 'date', to_char(v_date, 'YYYYMMDD'), 'time', v_time,
     'title', public._bot_title(v_lesson), 'group', (SELECT name FROM public.groups WHERE id = v_lesson.group_id),
+    'teacherChat', CASE WHEN v_user.role = 'admin' THEN (SELECT chat_id FROM public.bot_chats WHERE user_id = v_lesson.teacher_id) END,
     'students', (SELECT count(*) FROM public.app_users WHERE role = 'student' AND group_id = v_lesson.group_id),
     'chats', (SELECT COALESCE(jsonb_agg(c.chat_id), '[]'::jsonb) FROM public.bot_chats c
               JOIN public.app_users u ON u.id = c.user_id WHERE u.role = 'student' AND u.group_id = v_lesson.group_id)
@@ -217,7 +220,7 @@ BEGIN
   RETURN jsonb_build_object(
     'lessonId', p_lesson_id, 'title', public._bot_title(v_lesson), 'time', v_time,
     'group', (SELECT name FROM public.groups WHERE id = v_lesson.group_id),
-    'open', NOW() BETWEEN public._bot_start(v_date, v_time) AND public._attendance_deadline(v_date, v_time),
+    'open', NOW() >= public._bot_start(v_date, v_time) AND (v_user.role = 'admin' OR NOW() <= public._attendance_deadline(v_date, v_time)),
     'students', (
       SELECT COALESCE(jsonb_agg(jsonb_build_object(
         'name', u.full_name, 'status', public._bot_status(p_lesson_id, v_date, u.id),
@@ -249,7 +252,7 @@ BEGIN
   IF NOW() < public._bot_start(v_date, v_time) THEN
     RAISE EXCEPTION 'Dars hali boshlanmagan.' USING ERRCODE = '22023';
   END IF;
-  IF NOW() > public._attendance_deadline(v_date, v_time) THEN
+  IF v_user.role <> 'admin' AND NOW() > public._attendance_deadline(v_date, v_time) THEN
     RAISE EXCEPTION 'Davomat yopilgan: dars boshlanganidan 40 daqiqa o''tdi. Endi uni faqat admin tuzatadi.' USING ERRCODE = '22023';
   END IF;
 
@@ -295,7 +298,7 @@ BEGIN
   IF v_time IS NULL THEN
     RAISE EXCEPTION 'Bu dars jadvaldan olib tashlangan.' USING ERRCODE = '22023';
   END IF;
-  IF NOW() > public._bot_start(v_req.att_date, v_time) + INTERVAL '24 hours' THEN
+  IF v_user.role <> 'admin' AND NOW() > public._bot_start(v_req.att_date, v_time) + INTERVAL '24 hours' THEN
     RAISE EXCEPTION 'Muddat o''tgan. Endi bu davomatni faqat admin kiritadi.' USING ERRCODE = '22023';
   END IF;
 
@@ -333,12 +336,12 @@ BEGIN
           FROM public.attendance_records ar
           JOIN public.attendance_sessions s ON s.id = ar.session_id
           JOIN public.lessons l ON l.id = s.lesson_id
-          WHERE ar.student_id = u.id AND l.teacher_id = v_user.id AND l.group_id = t.group_id AND l.lesson_type = t.lesson_type
+          WHERE ar.student_id = u.id AND (v_user.role = 'admin' OR l.teacher_id = v_user.id) AND l.group_id = t.group_id AND l.lesson_type = t.lesson_type
             AND s.att_date >= v_from AND s.att_date < v_from + INTERVAL '1 month'
         ) r
         WHERE u.role = 'student' AND u.group_id = t.group_id
       ) AS rows
-      FROM (SELECT DISTINCT group_id, lesson_type FROM public.lessons WHERE teacher_id = v_user.id) t
+      FROM (SELECT DISTINCT group_id, lesson_type FROM public.lessons WHERE v_user.role = 'admin' OR teacher_id = v_user.id) t
     ) x JOIN public.groups g ON g.id = x.group_id
   );
 END;
@@ -452,7 +455,7 @@ BEGIN
   RETURN (
     SELECT COALESCE(jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name) ORDER BY g.name), '[]'::jsonb)
     FROM public.groups g
-    WHERE EXISTS (SELECT 1 FROM public.lessons l WHERE l.group_id = g.id AND l.teacher_id = v_user.id)
+    WHERE EXISTS (SELECT 1 FROM public.lessons l WHERE l.group_id = g.id AND (v_user.role = 'admin' OR l.teacher_id = v_user.id))
   );
 END;
 $$;
@@ -468,13 +471,14 @@ DECLARE
 BEGIN
   SELECT array_agg(DISTINCT l.group_id) INTO v_groups
   FROM public.lessons l
-  WHERE l.teacher_id = v_user.id AND (p_group_id IS NULL OR l.group_id = p_group_id);
+  WHERE (v_user.role = 'admin' OR l.teacher_id = v_user.id) AND (p_group_id IS NULL OR l.group_id = p_group_id);
   IF v_groups IS NULL THEN
     RAISE EXCEPTION 'Bu guruh sizga biriktirilmagan.' USING ERRCODE = '42501';
   END IF;
 
   RETURN jsonb_build_object(
-    'teacher', v_user.full_name,
+    'from', CASE WHEN v_user.role = 'admin' THEN 'Admin' ELSE 'Ustoz ' || v_user.full_name END,
+    'role', v_user.role,
     'students', (SELECT count(*) FROM public.app_users WHERE role = 'student' AND group_id = ANY (v_groups)),
     'chats', (SELECT COALESCE(jsonb_agg(c.chat_id), '[]'::jsonb) FROM public.bot_chats c
               JOIN public.app_users u ON u.id = c.user_id WHERE u.role = 'student' AND u.group_id = ANY (v_groups))

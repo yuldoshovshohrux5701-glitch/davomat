@@ -197,6 +197,27 @@ BEGIN
 END;
 $$;
 
+-- Admin yoki ustoz (admin ustozning hamma ishini qila oladi)
+CREATE OR REPLACE FUNCTION public._require_staff(p_token TEXT)
+RETURNS public.app_users
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_user public.app_users;
+BEGIN
+  v_user := public._require_session_user(p_token);
+  IF v_user.role NOT IN ('admin', 'teacher') THEN
+    RAISE EXCEPTION 'Ruxsat berilmagan' USING ERRCODE = '42501';
+  END IF;
+  IF v_user.must_change_password THEN
+    RAISE EXCEPTION 'Avval parolingizni almashtiring.' USING ERRCODE = '42501';
+  END IF;
+  RETURN v_user;
+END;
+$$;
+
 -- Soat formati: SS:DD (masalan 09:30, 14:00)
 CREATE OR REPLACE FUNCTION public._validate_time(p_time TEXT)
 RETURNS TEXT
@@ -605,6 +626,16 @@ BEGIN
         FROM public.attendance_records r WHERE r.session_id = s.id
       ), '{}'::jsonb)
     )), '{}'::jsonb) INTO v_attendance FROM public.attendance_sessions s;
+
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+      'id', a.id, 'groupId', a.group_id, 'teacherId', a.teacher_id, 'title', a.title,
+      'description', a.description, 'dueDate', to_char(a.due_date, 'YYYY-MM-DD'),
+      'results', COALESCE((
+        SELECT jsonb_object_agg(r.student_id, r.status)
+        FROM public.assignment_results r WHERE r.assignment_id = a.id
+      ), '{}'::jsonb)
+    ) ORDER BY a.due_date DESC, a.created_at DESC), '[]'::jsonb) INTO v_assignments
+    FROM public.assignments a;
 
   ELSIF v_caller.role = 'teacher' THEN
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
@@ -1472,7 +1503,7 @@ BEGIN
 END;
 $$;
 
--- Admin yopilgan davomatni tuzatadi yoki unutilganini kiritadi (40 daqiqalik muddat adminga taalluqli emas)
+-- Admin davomatni istalgan sana uchun kiritadi va tuzatadi (vaqt cheklovlari adminga taalluqli emas)
 CREATE OR REPLACE FUNCTION public.rpc_admin_save_attendance(
   p_token TEXT,
   p_lesson_id TEXT,
@@ -1505,16 +1536,27 @@ BEGIN
   -- Jadval keyin o'zgargan bo'lsa ham, avval saqlangan davomatni tuzatish mumkin
   v_time := COALESCE(
     public._attendance_time(v_lesson, p_date),
-    (SELECT s.lesson_time FROM public.attendance_sessions s WHERE s.lesson_id = p_lesson_id AND s.att_date = p_date)
+    (SELECT s.lesson_time FROM public.attendance_sessions s WHERE s.lesson_id = p_lesson_id AND s.att_date = p_date),
+    v_lesson.default_time
   );
-  IF v_time IS NULL THEN
-    RAISE EXCEPTION 'Bu kuni jadvalda dars yo''q. Avval dars jadvaliga qo''shing.' USING ERRCODE = '22023';
-  END IF;
-  IF NOW() < (p_date + v_time::time) AT TIME ZONE 'Asia/Tashkent' THEN
-    RAISE EXCEPTION 'Dars hali boshlanmagan.' USING ERRCODE = '22023';
-  END IF;
-
   PERFORM public._store_attendance(v_lesson, p_date, v_time, p_records);
+  RETURN public.rpc_get_bootstrap(p_token);
+END;
+$$;
+
+-- Admin noto'g'ri kiritilgan davomatni butunlay o'chiradi
+CREATE OR REPLACE FUNCTION public.rpc_admin_delete_attendance(p_token TEXT, p_lesson_id TEXT, p_date DATE)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+BEGIN
+  PERFORM public._require_role(p_token, 'admin');
+  DELETE FROM public.attendance_sessions WHERE lesson_id = p_lesson_id AND att_date = p_date;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Davomat topilmadi' USING ERRCODE = '22023';
+  END IF;
   RETURN public.rpc_get_bootstrap(p_token);
 END;
 $$;
@@ -1535,8 +1577,12 @@ AS $$
 DECLARE
   v_caller public.app_users;
 BEGIN
-  v_caller := public._require_role(p_token, 'teacher');
-  IF NOT public._teacher_has_group(v_caller.id, p_group_id) THEN
+  v_caller := public._require_staff(p_token);
+  IF v_caller.role = 'admin' THEN
+    IF NOT EXISTS (SELECT 1 FROM public.groups WHERE id = p_group_id) THEN
+      RAISE EXCEPTION 'Guruh topilmadi' USING ERRCODE = '22023';
+    END IF;
+  ELSIF NOT public._teacher_has_group(v_caller.id, p_group_id) THEN
     RAISE EXCEPTION 'Bu guruh sizga biriktirilmagan' USING ERRCODE = '42501';
   END IF;
   IF length(trim(COALESCE(p_title, ''))) = 0 THEN
@@ -1547,7 +1593,9 @@ BEGIN
   END IF;
 
   INSERT INTO public.assignments (id, group_id, teacher_id, title, description, due_date)
-  VALUES ('hw_' || encode(gen_random_bytes(6), 'hex'), p_group_id, v_caller.id,
+  VALUES ('hw_' || encode(gen_random_bytes(6), 'hex'), p_group_id,
+          CASE WHEN v_caller.role = 'teacher' THEN v_caller.id
+               ELSE (SELECT l.teacher_id FROM public.lessons l WHERE l.group_id = p_group_id ORDER BY l.id LIMIT 1) END,
           left(trim(p_title), 200), left(COALESCE(trim(p_description), ''), 2000), p_due_date);
 
   RETURN public.rpc_get_bootstrap(p_token);
@@ -1568,9 +1616,9 @@ DECLARE
   v_caller public.app_users;
   v_group_id TEXT;
 BEGIN
-  v_caller := public._require_role(p_token, 'teacher');
+  v_caller := public._require_staff(p_token);
   SELECT a.group_id INTO v_group_id FROM public.assignments a
-  WHERE a.id = p_assignment_id AND a.teacher_id = v_caller.id;
+  WHERE a.id = p_assignment_id AND (v_caller.role = 'admin' OR a.teacher_id = v_caller.id);
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Vazifa topilmadi yoki sizga tegishli emas' USING ERRCODE = '42501';
   END IF;
@@ -1601,8 +1649,8 @@ AS $$
 DECLARE
   v_caller public.app_users;
 BEGIN
-  v_caller := public._require_role(p_token, 'teacher');
-  DELETE FROM public.assignments WHERE id = p_assignment_id AND teacher_id = v_caller.id;
+  v_caller := public._require_staff(p_token);
+  DELETE FROM public.assignments WHERE id = p_assignment_id AND (v_caller.role = 'admin' OR teacher_id = v_caller.id);
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Vazifa topilmadi yoki sizga tegishli emas' USING ERRCODE = '42501';
   END IF;
@@ -1614,6 +1662,7 @@ $$;
 -- Yordamchi funksiyalarni tashqaridan chaqirib bo'lmasin
 REVOKE EXECUTE ON FUNCTION public._require_session_user(TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public._require_role(TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public._require_staff(TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public._validate_time(TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public._validate_password(TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public._user_json(public.app_users) FROM PUBLIC, anon, authenticated;
@@ -1654,6 +1703,7 @@ GRANT EXECUTE ON FUNCTION public.rpc_admin_create_lesson(TEXT, TEXT, TEXT, TEXT,
 GRANT EXECUTE ON FUNCTION public.rpc_admin_update_lesson(TEXT, TEXT, TEXT, TEXT, DATE, TEXT, JSONB, DATE, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_admin_delete_lesson(TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_admin_save_attendance(TEXT, TEXT, DATE, JSONB) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rpc_admin_delete_attendance(TEXT, TEXT, DATE) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_teacher_create_assignment(TEXT, TEXT, TEXT, TEXT, DATE) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_teacher_save_assignment_results(TEXT, TEXT, JSONB) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rpc_teacher_delete_assignment(TEXT, TEXT) TO anon, authenticated;

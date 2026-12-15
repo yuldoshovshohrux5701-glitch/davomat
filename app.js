@@ -1738,24 +1738,28 @@
     const students = getStudentsByGroup(lesson.groupId);
     const existing = db.attendance[getAttendanceKey(lesson.id, dateStr)];
     const win = getAttendanceWindow(lesson, dateStr);
-    const lessonTime = win.time || (existing ? existing.time : "");
-    const adminMayEdit = isAdmin && Boolean(lessonTime) && Date.now() >= lessonStartMs(dateStr, lessonTime);
+    const lessonTime = win.time || (existing ? existing.time : "") || (isAdmin ? lesson.defaultTime : "");
+    const notStarted = Boolean(lessonTime) && Date.now() < lessonStartMs(dateStr, lessonTime);
+    const adminMayEdit = isAdmin && Boolean(lessonTime);
     const canEdit = (isAdmin ? adminMayEdit : win.open) && (!existing || ui.teacherAttendanceEditing);
     const closesAt = win.hasLesson ? formatClock(win.deadlineMs) : "";
 
     let notice = "";
-    if (!win.hasLesson && !existing) {
+    if (!win.hasLesson && !existing && !isAdmin) {
       const next = findNextLessonDay(lesson, dateStr, false);
-      notice = `<div class="alert alert-warning">Bu kuni dars yo'q.${next ? ` Keyingi dars: ${escapeHtml(formatUzShortDate(next.dateStr))}, soat ${escapeHtml(next.time)}.` : ""} Qo'shimcha dars bo'lsa, avval uni "${isAdmin ? "Guruhlar va jadval" : "Bugungi darslar"}" bo'limida jadvalga qo'shing.</div>`;
+      notice = `<div class="alert alert-warning">Bu kuni dars yo'q.${next ? ` Keyingi dars: ${escapeHtml(formatUzShortDate(next.dateStr))}, soat ${escapeHtml(next.time)}.` : ""} Qo'shimcha dars bo'lsa, avval uni "Bugungi darslar" bo'limida jadvalga qo'shing.</div>`;
     } else if (isAdmin) {
-      if (!adminMayEdit) {
-        notice = `<div class="alert alert-warning">Dars hali boshlanmagan. Soat ${escapeHtml(lessonTime)} da boshlanadi.</div>`;
-      } else if (!existing) {
-        notice = `<div class="alert alert-warning">${win.open ? `Ustoz hali davomat qilmagan. Uning vaqti soat ${closesAt} gacha.` : "Ustoz davomat qilmagan."} Uni siz kiritishingiz mumkin.</div>`;
-      } else if (canEdit) {
-        notice = `<div class="alert alert-warning">O'zgartirgandan keyin "Davomatni saqlash"ni bosing.</div>`;
+      if (!existing) {
+        const why = !win.hasLesson
+          ? "Bu kuni jadvalda dars yo'q. Kiritsangiz, qo'shimcha dars sifatida yoziladi."
+          : notStarted
+          ? `Dars hali boshlanmagan (soat ${escapeHtml(lessonTime)}).`
+          : win.open
+          ? `Ustoz hali davomat qilmagan. Uning vaqti soat ${closesAt} gacha.`
+          : "Ustoz davomat qilmagan.";
+        notice = `<div class="alert alert-warning">${why} Davomatni siz kiritishingiz mumkin.</div>`;
       } else {
-        notice = `<div class="alert alert-info"><span>Davomat saqlangan. Xato bo'lsa, tuzatishingiz mumkin.</span><button type="button" id="edit-attendance-btn" class="btn btn-secondary btn-sm">Tuzatish</button></div>`;
+        notice = `<div class="alert ${canEdit ? "alert-warning" : "alert-info"}"><span>${canEdit ? 'O\'zgartirgandan keyin "Davomatni saqlash"ni bosing.' : "Davomat saqlangan. Xato bo'lsa, tuzatishingiz yoki o'chirishingiz mumkin."}</span><span class="flex-gap">${canEdit ? "" : `<button type="button" id="edit-attendance-btn" class="btn btn-secondary btn-sm">Tuzatish</button>`}<button type="button" id="delete-attendance-btn" class="btn btn-danger btn-sm">O'chirish</button></span></div>`;
       }
     } else if (!win.open) {
       notice = existing
@@ -1772,7 +1776,7 @@
         <div class="card-header">
           <div>
             <div class="card-title">${pageTitle}: ${typeName}</div>
-            <div class="card-subtitle">${isAdmin ? "Yopilgan davomatni tuzatish yoki ustoz unutganini kiritish" : "Ma'ruza va seminar davomati alohida yuritiladi. Dars soati jadvaldan olinadi."}</div>
+            <div class="card-subtitle">${isAdmin ? "Istalgan sana uchun davomat kiritish, tuzatish va o'chirish" : "Ma'ruza va seminar davomati alohida yuritiladi. Dars soati jadvaldan olinadi."}</div>
           </div>
           ${existing ? `<span class="badge badge-success">Saqlangan</span>` : `<span class="badge badge-warning">Saqlanmagan</span>`}
         </div>
@@ -1862,10 +1866,12 @@
   }
 
   function renderTeacherReport(teacher) {
-    const allLessons = ensureTeacherSelections(teacher);
+    const isAdmin = teacher.role === "admin";
+    const allLessons = isAdmin ? db.lessons : ensureTeacherSelections(teacher);
     if (allLessons.length === 0) {
-      return `<div class="card"><div class="empty-state">Sizga dars biriktirilmagan.</div></div>`;
+      return `<div class="card"><div class="empty-state">${isAdmin ? "Hali dars qo'shilmagan." : "Sizga dars biriktirilmagan."}</div></div>`;
     }
+    ensureLessonType(allLessons);
 
     const typeName = lessonTypeLabel(ui.teacherLessonType);
     const subjects = groupLessonsBySubject(allLessons.filter((l) => getLessonType(l) === ui.teacherLessonType));
@@ -1875,7 +1881,7 @@
         <div class="card">
           <div class="card-header"><div class="card-title">Guruh oylik hisobi</div></div>
           ${renderLessonTypeTabs("teacherLessonType")}
-          <div class="empty-state">Sizda ${typeName.toLowerCase()} darsi yo'q.</div>
+          <div class="empty-state">${isAdmin ? "" : "Sizda "}${typeName.toLowerCase()} darsi yo'q.</div>
         </div>
       `;
     }
@@ -1902,7 +1908,7 @@
               <select id="rep-lesson-select" class="select">
                 ${subjects.map(({ key, lesson: l }) => `
                   <option value="${escapeHtml(key)}" ${key === selected.key ? "selected" : ""}>
-                    ${escapeHtml(getGroupName(l.groupId))} — ${escapeHtml(l.subject)}
+                    ${escapeHtml(getGroupName(l.groupId))} — ${escapeHtml(l.subject)}${isAdmin ? ` · ${escapeHtml(db.users.find((u) => u.id === l.teacherId)?.fullName || "")}` : ""}
                   </option>
                 `).join("")}
               </select>
@@ -1972,18 +1978,18 @@
   }
 
   function renderTeacherHomework(teacher) {
-    const groups = getTeacherGroupIds(teacher.id)
-      .map((id) => db.groups.find((g) => g.id === id))
+    const isAdmin = teacher.role === "admin";
+    const groups = (isAdmin ? db.groups : getTeacherGroupIds(teacher.id).map((id) => db.groups.find((g) => g.id === id)))
       .filter(Boolean)
       .sort((a, b) => a.name.localeCompare(b.name, "uz"));
     if (groups.length === 0) {
-      return `<div class="card"><div class="empty-state">Sizga guruh biriktirilmagan.</div></div>`;
+      return `<div class="card"><div class="empty-state">${isAdmin ? "Hali guruh yo'q." : "Sizga guruh biriktirilmagan."}</div></div>`;
     }
     if (!groups.some((g) => g.id === ui.teacherHomeworkGroupId)) ui.teacherHomeworkGroupId = groups[0].id;
     const groupId = ui.teacherHomeworkGroupId;
     const students = getStudentsByGroup(groupId);
     const items = db.assignments
-      .filter((a) => a.teacherId === teacher.id && a.groupId === groupId)
+      .filter((a) => (isAdmin || a.teacherId === teacher.id) && a.groupId === groupId)
       .sort((a, b) => b.dueDate.localeCompare(a.dueDate));
     const open = items.find((a) => a.id === ui.teacherHomeworkId);
     const countOf = (a, status) => students.filter((s) => a.results[s.id] === status).length;
@@ -2563,6 +2569,8 @@
   function renderAdminDashboard(admin) {
     if (ui.adminTab === "schedule") return renderAdminScheduleAndGroups();
     if (ui.adminTab === "attendance") return renderAttendancePage(admin);
+    if (ui.adminTab === "report") return renderTeacherReport(admin);
+    if (ui.adminTab === "homework") return renderTeacherHomework(admin);
     return renderAdminUsers(admin);
   }
 
@@ -2589,7 +2597,9 @@
     return [
       { id: "users", label: "Foydalanuvchilar", tabKey: "adminTab" },
       { id: "schedule", label: "Guruhlar va jadval", tabKey: "adminTab" },
-      { id: "attendance", label: "Davomatni tuzatish", tabKey: "adminTab" }
+      { id: "attendance", label: "Davomatni tuzatish", tabKey: "adminTab" },
+      { id: "report", label: "Oylik hisob", tabKey: "adminTab" },
+      { id: "homework", label: "Vazifalar", tabKey: "adminTab" }
     ];
   }
 
@@ -3171,7 +3181,8 @@
         { p_group_id: groupId, p_title: title, p_description: description, p_due_date: dueDate },
         `"${title}" vazifasi berildi.`,
         () => {
-          db.assignments.push({ id: uid("hw"), groupId, teacherId: teacher.id, title, description, dueDate, results: {} });
+          const teacherId = teacher.role === "admin" ? db.lessons.find((l) => l.groupId === groupId)?.teacherId || null : teacher.id;
+          db.assignments.push({ id: uid("hw"), groupId, teacherId, title, description, dueDate, results: {} });
           return null;
         }
       );
@@ -3273,6 +3284,23 @@
         render();
       });
     });
+    const delAttBtn = document.getElementById("delete-attendance-btn");
+    if (delAttBtn) {
+      delAttBtn.addEventListener("click", async () => {
+        const lesson = db.lessons.find((l) => l.id === ui.teacherAttendanceLessonId);
+        if (!lesson) return;
+        const dateStr = ui.teacherAttendanceDate || getTodayISO();
+        if (!window.confirm(`${formatUzShortDate(dateStr)} kungi davomat butunlay o'chirilsinmi?\n\nBuni qaytarib bo'lmaydi.`)) return;
+        const ok = await mutate("rpc_admin_delete_attendance", { p_lesson_id: lesson.id, p_date: dateStr }, "Davomat o'chirildi.", () => {
+          delete db.attendance[getAttendanceKey(lesson.id, dateStr)];
+          return null;
+        });
+        if (ok) {
+          ui.teacherDraftKey = "";
+          render();
+        }
+      });
+    }
     const markAllBtn = document.getElementById("mark-all-present-btn");
     if (markAllBtn) {
       markAllBtn.addEventListener("click", () => {
@@ -3297,7 +3325,7 @@
         }
         const records = { ...ui.teacherDraftRecords };
         const key = getAttendanceKey(lesson.id, dateStr);
-        const timeStr = win.time || (db.attendance[key] ? db.attendance[key].time : "");
+        const timeStr = win.time || (db.attendance[key] ? db.attendance[key].time : "") || lesson.defaultTime;
         const ok = await mutate(
           isAdmin ? "rpc_admin_save_attendance" : "rpc_teacher_save_attendance",
           { p_lesson_id: lesson.id, p_date: dateStr, p_records: records, ...(isAdmin ? {} : { p_time: timeStr }) },
@@ -3419,8 +3447,10 @@
     });
 
     bindAttendanceEvents(teacher);
+    bindReportEvents();
+  }
 
-    // Report tab
+  function bindReportEvents() {
     const repLesson = document.getElementById("rep-lesson-select");
     if (repLesson) {
       repLesson.addEventListener("change", (e) => {
@@ -3439,6 +3469,8 @@
 
   function bindAdminEvents(admin) {
     bindAttendanceEvents(admin);
+    bindReportEvents();
+    bindTeacherHomeworkEvents(admin);
     // Users tab
     const newRoleSelect = document.getElementById("new-user-role");
     const newGroupWrap = document.getElementById("new-user-group-wrap");
