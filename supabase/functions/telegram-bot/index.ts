@@ -62,11 +62,14 @@ async function webhookSecret() {
   return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-// "9:30", "15.30", "1530" -> "09:30", "15:30"
+// "9:30", "15.30", "15-30", "1530", "soat 15:30 da", "15" -> "09:30", "15:30", "15:00"
 function parseTime(raw: string): string | null {
-  const m = raw.trim().match(/^(\d{1,2})[:. ]?(\d{2})$/);
-  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return null;
-  return `${m[1].padStart(2, "0")}:${m[2]}`;
+  const clean = raw.trim().toLowerCase().replace(/^soat\s*/, "").replace(/\s*(da|ga)$/, "");
+  const m = clean.match(/^(\d{1,2})(?:\s*[:.,;\-： ]?\s*(\d{2}))?$/);
+  if (!m) return null;
+  const min = m[2] ?? "00";
+  if (Number(m[1]) > 23 || Number(min) > 59) return null;
+  return `${m[1].padStart(2, "0")}:${min}`;
 }
 
 function currentMonth() {
@@ -263,32 +266,44 @@ async function studentReport(chat: number) {
 
 // ==================== USTOZ ====================
 async function teacherTime(chat: number, arg: string) {
-  if (!arg) {
-    await send(chat, "Dars soatini shunday yozing:\n<code>/soat 15:30</code>");
-    return;
-  }
-  const time = parseTime(arg);
+  const time = arg ? parseTime(arg) : null;
   if (!time) {
-    await send(chat, "Soat noto'g'ri. Masalan: <code>/soat 15:30</code>");
+    // Keyingi xabar soat deb qabul qilinadi
+    await rpc("bot_set_state", { p_chat: chat, p_state: { step: "time" } });
+    await send(chat, `${arg ? "Soatni tushunmadim. " : ""}Dars soatini yozing, masalan: <code>15:30</code>\n\nBekor qilish: /bekor`);
     return;
   }
-  const lessons = await rpc("bot_teacher_lessons", { p_chat: chat });
+  await rpc("bot_set_state", { p_chat: chat, p_state: {} });
+  const [lessons, missing] = await Promise.all([
+    rpc("bot_teacher_lessons", { p_chat: chat }),
+    rpc("bot_missing_lessons", { p_chat: chat }),
+  ]);
+  const hhmm = time.replace(":", "");
   if (!lessons.length) {
     await send(chat, "Sizga hali dars biriktirilmagan.");
-  } else if (lessons.length === 1) {
+  } else if (lessons.length === 1 && !missing.length) {
     await announceTime(chat, lessons[0].id, time);
   } else {
     await send(chat, `Qaysi dars soat ${time} da bo'ladi?`, {
-      inline_keyboard: lessons.map((l: Any) => [{
-        text: `${l.group}: ${l.title}${l.time ? ` (hozir ${l.time})` : ""}`,
-        callback_data: `t:${l.id}:${time.replace(":", "")}`,
-      }]),
+      inline_keyboard: [
+        ...lessons.map((l: Any) => [{
+          text: `${l.group}: ${l.title}${l.time ? ` (hozir ${l.time})` : ""}`,
+          callback_data: `t:${l.id}:${hhmm}`,
+        }]),
+        ...missing.map((m: Any) => [{
+          text: `➕ ${m.group}: ${TYPE_LABEL[m.type]}`,
+          callback_data: `c:${m.groupId}:${m.type === "seminar" ? "S" : "L"}${hhmm}`,
+        }]),
+      ],
     });
   }
 }
 
 async function announceTime(chat: number, lesson: string, time: string) {
-  const r = await rpc("bot_set_time", { p_chat: chat, p_lesson_id: lesson, p_time: time });
+  await announce(chat, await rpc("bot_set_time", { p_chat: chat, p_lesson_id: lesson, p_time: time }));
+}
+
+async function announce(chat: number, r: Any) {
   const markup = {
     inline_keyboard: [[
       { text: BTN.came, callback_data: `n:${r.lessonId}:${r.date}` },
@@ -447,7 +462,9 @@ async function notify() {
   for (const n of items) {
     const info = `📚 <b>${esc(n.title)}</b>\n👥 Guruh: ${esc(n.group)}\n👨‍🏫 Ustoz: ${esc(n.teacher)}`;
     let text: string;
-    if (n.kind === "soon") {
+    if (n.kind === "homework") {
+      text = `📝 <b>Yangi uy vazifasi</b>\n\n📌 <b>${esc(n.title)}</b>${n.description ? `\n${esc(n.description)}` : ""}\n\n👥 Guruh: ${esc(n.group)}${n.teacher ? `\n👨‍🏫 Ustoz: ${esc(n.teacher)}` : ""}\n📅 Topshirish muddati: <b>${esc(formatDate(n.date))}</b>`;
+    } else if (n.kind === "soon") {
       const left = n.minutes >= 55 ? "1 soat" : `${n.minutes} daqiqa`;
       text = `⏰ <b>Dars boshlanishiga ${left} qoldi!</b>\n\n${info}\n🕒 Soat ${esc(n.time)}\n\n🎒 Tayyorlanib oling. Omad! 🍀`;
     } else if (n.kind === "day") {
@@ -470,7 +487,7 @@ async function onMessage(msg: Any) {
   const text = (msg.text ?? "").trim();
   const { user, state } = await rpc("bot_get_chat", { p_chat: chat });
 
-  const cmdMatch = text.match(/^\/([a-z]+)(?:@\w+)?(?:\s+(.*))?$/is);
+  const cmdMatch = text.match(/^\/([a-z]+)(?:@\w+)?(?:(?:\s+|(?=\d))(.*))?$/is);
   const cmd = cmdMatch ? cmdMatch[1].toLowerCase() : "";
   const arg = cmdMatch?.[2] ?? "";
 
@@ -521,6 +538,15 @@ async function onMessage(msg: Any) {
     }
   }
 
+  if (state.step === "time") {
+    if (isPlain) return teacherTime(chat, text);
+    await rpc("bot_set_state", { p_chat: chat, p_state: {} });
+    if (cmd === "bekor") {
+      await send(chat, "Bekor qilindi.", MENU[user.role]);
+      return;
+    }
+  }
+
   if (user.role !== "admin" && (text === BTN.admin || cmd === "admin")) return askAdmin(chat);
 
   if (user.role === "student") {
@@ -535,6 +561,8 @@ async function onMessage(msg: Any) {
     if (text === BTN.today || cmd === "davomat") return teacherToday(chat);
     if (text === BTN.report || cmd === "hisobot") return teacherReport(chat);
     if (text === BTN.msg || cmd === "xabar") return teacherMessage(chat);
+    // Tugmasiz, shunchaki "15:30" deb yozilsa ham
+    if (isPlain && /^\d{1,2}\s*[:.]\s*\d{2}$/.test(text) && parseTime(text)) return teacherTime(chat, text);
   }
   if (cmd === "start") await syncCommands(chat, user.role);
   await send(chat, helpText(user.role), MENU[user.role]);
@@ -553,6 +581,14 @@ async function onCallback(cb: Any) {
   if (action === "t") {
     await tg("editMessageReplyMarkup", { chat_id: chat, message_id: messageId });
     return announceTime(chat, id, `${extra.slice(0, 2)}:${extra.slice(2)}`);
+  }
+  if (action === "c") {
+    await tg("editMessageReplyMarkup", { chat_id: chat, message_id: messageId });
+    return announce(chat, await rpc("bot_add_lesson", {
+      p_chat: chat, p_group_id: id,
+      p_type: extra[0] === "S" ? "seminar" : "lecture",
+      p_time: `${extra.slice(1, 3)}:${extra.slice(3)}`,
+    }));
   }
   if (action === "l") return showAttendance(chat, id);
   if (action === "g") return askBroadcast(chat, id);
